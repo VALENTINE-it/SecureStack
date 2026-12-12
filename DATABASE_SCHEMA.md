@@ -1,6 +1,6 @@
 # SecureStack — Database Schema Specification
 
-**Version:** 1.0 (MVP — Phase 0 Draft)  
+**Version:** 1.1 (MVP — Phase 0.1 Finalized)  
 **Database Engine:** PostgreSQL 16  
 **Migration Style:** Forward-only numbered SQL migrations (`migrations/000001_init.up.sql`)
 
@@ -495,5 +495,197 @@ CREATE POLICY tenant_isolation_projects ON projects
     USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 
+CREATE POLICY tenant_isolation_scans ON scans
+    FOR ALL TO securestack_api, securestack_worker
+    USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 
-<!-- Phase 0.1 acceptance and edge-case sections pending final sign-off -->
+CREATE POLICY tenant_isolation_findings ON findings
+    FOR ALL TO securestack_api, securestack_worker
+    USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+
+CREATE POLICY tenant_isolation_scan_findings ON scan_findings
+    FOR ALL TO securestack_api, securestack_worker
+    USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+
+CREATE POLICY tenant_isolation_finding_events ON finding_events
+    FOR ALL TO securestack_api, securestack_worker
+    USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+
+-- Queue definer policy on scans allows cross-tenant claim/reap ONLY inside audited SECURITY DEFINER functions
+CREATE POLICY queue_definer_scans_select ON scans
+    FOR SELECT TO securestack_queue_definer
+    USING (status IN ('queued', 'running'));
+
+CREATE POLICY queue_definer_scans_update ON scans
+    FOR UPDATE TO securestack_queue_definer
+    USING (status IN ('queued', 'running'))
+    WITH CHECK (status IN ('running', 'failed'));
+
+-- audit_logs allows inserts for platform auth events (organization_id IS NULL)
+-- and scopes reads/writes when organization_id is present; UPDATE/DELETE denied at GRANT level
+CREATE POLICY tenant_isolation_audit_logs_select ON audit_logs
+    FOR SELECT TO securestack_api, securestack_worker
+    USING (
+        organization_id IS NOT NULL
+        AND organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+    );
+
+CREATE POLICY tenant_isolation_audit_logs_insert ON audit_logs
+    FOR INSERT TO securestack_api, securestack_worker
+    WITH CHECK (
+        organization_id IS NULL
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+    );
+```
+
+### 5.3 Hardened `SECURITY DEFINER` Worker Queue Functions
+Because `scans` enforces `FORCE ROW LEVEL SECURITY` and workers poll across active organizations, queue claiming and dead-lease failure handling run inside tightly scoped `SECURITY DEFINER` functions owned by `securestack_queue_definer`.
+
+**Mandatory `SECURITY DEFINER` Invariants:**
+1. Owned by dedicated `NOLOGIN` role `securestack_queue_definer` (zero `BYPASSRLS`, minimal column grants).
+2. Fixed `SET search_path = pg_catalog, pg_temp` on every function to prevent search-path shadowing.
+3. Explicit schema qualification (`public.scans`, `public.projects`, `public.organizations`) on all object references.
+4. `REVOKE ALL ON FUNCTION ... FROM PUBLIC;` followed by `GRANT EXECUTE` strictly to `securestack_worker` (never `securestack_api`).
+5. Strict input validation and bounded parameters (`p_worker_id` non-empty `<= 128` chars; `p_max_org_running` `BETWEEN 1 AND 10`); zero dynamic SQL (`EXECUTE`).
+6. Excludes soft-deleted organizations/projects (`deleted_at IS NULL`), excludes `cancel_requested_at IS NOT NULL`, and returns only minimal identifiers (`scan_id`, `organization_id`, `project_id`).
+
+```sql
+CREATE OR REPLACE FUNCTION public.claim_next_scan(
+    p_worker_id TEXT,
+    p_max_org_running INT DEFAULT 3
+)
+RETURNS TABLE (
+    scan_id UUID,
+    organization_id UUID,
+    project_id UUID
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_worker_id IS NULL OR length(btrim(p_worker_id)) = 0 OR length(p_worker_id) > 128 THEN
+        RAISE EXCEPTION 'invalid worker_id' USING ERRCODE = '22023';
+    END IF;
+    IF p_max_org_running IS NULL OR p_max_org_running < 1 OR p_max_org_running > 10 THEN
+        RAISE EXCEPTION 'p_max_org_running out of bounds [1..10]' USING ERRCODE = '22023';
+    END IF;
+
+    RETURN QUERY
+    WITH running_counts AS (
+        SELECT s_run.organization_id, COUNT(*)::INT AS active_cnt
+        FROM public.scans s_run
+        WHERE s_run.status = 'running' AND s_run.lease_expires_at >= NOW()
+        GROUP BY s_run.organization_id
+    ),
+    candidate AS (
+        SELECT s.id
+        FROM public.scans s
+        JOIN public.organizations o ON o.id = s.organization_id AND o.deleted_at IS NULL
+        JOIN public.projects p ON p.organization_id = s.organization_id AND p.id = s.project_id AND p.deleted_at IS NULL
+        LEFT JOIN running_counts rc ON rc.organization_id = s.organization_id
+        WHERE (
+            (s.status = 'queued' AND s.next_run_at <= NOW())
+            OR (s.status = 'running' AND s.lease_expires_at < NOW() AND s.attempt_count < s.max_attempts)
+        )
+        AND s.cancel_requested_at IS NULL
+        AND COALESCE(rc.active_cnt, 0) < p_max_org_running
+        ORDER BY s.next_run_at ASC, s.created_at ASC
+        LIMIT 1
+        FOR UPDATE OF s SKIP LOCKED
+    )
+    UPDATE public.scans s
+    SET status = 'running',
+        worker_id = p_worker_id,
+        attempt_count = s.attempt_count + 1,
+        started_at = COALESCE(s.started_at, NOW()),
+        lease_expires_at = NOW() + INTERVAL '2 minutes'
+    FROM candidate c
+    WHERE s.id = c.id
+    RETURNING s.id, s.organization_id, s.project_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fail_exhausted_scans()
+RETURNS TABLE (
+    scan_id UUID,
+    organization_id UUID
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY
+    WITH expired AS (
+        SELECT s.id
+        FROM public.scans s
+        WHERE s.status = 'running'
+          AND s.lease_expires_at < NOW()
+          AND s.attempt_count >= s.max_attempts
+        FOR UPDATE OF s SKIP LOCKED
+    )
+    UPDATE public.scans s
+    SET status = 'failed',
+        error_code = 'WORKER_LEASE_EXHAUSTED',
+        error_message = 'Scan failed after exceeding maximum worker retry attempts',
+        completed_at = NOW()
+    FROM expired e
+    WHERE s.id = e.id
+    RETURNING s.id, s.organization_id;
+END;
+$$;
+
+ALTER FUNCTION public.claim_next_scan(TEXT, INT) OWNER TO securestack_queue_definer;
+ALTER FUNCTION public.fail_exhausted_scans() OWNER TO securestack_queue_definer;
+
+REVOKE ALL ON FUNCTION public.claim_next_scan(TEXT, INT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.fail_exhausted_scans() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.claim_next_scan(TEXT, INT) TO securestack_worker;
+GRANT EXECUTE ON FUNCTION public.fail_exhausted_scans() TO securestack_worker;
+```
+Once `claim_next_scan` returns `(scan_id, organization_id, project_id)`, the worker executes all subsequent reads and writes inside `WithTenantTx(ctx, job.OrganizationID, ...)`.
+
+---
+
+## 6. Indexing Strategy Summary
+
+- **Queue Dispatch:** `idx_scans_queue` partial index on `(next_run_at, created_at) WHERE status = 'queued'` keeps polling O(1)/index-only even with millions of historical completed scans.
+- **Dashboard Aggregations:** `idx_findings_org_open` partial index on `(organization_id, severity, finding_type, project_id) WHERE status IN ('open', 'in_progress')` serves summary counts and top-affected-project queries directly from active findings.
+- **30-Day Trend Queries:** `idx_findings_first_seen_trend` and `idx_findings_resolved_trend` support date-bucketed aggregations scoped by `organization_id`.
+- **Advisory Matching:** `idx_advisories_version_lookup (dataset_version, ecosystem, package_name)` enables fast `ANY($2)` batch lookups pinned to the scan's `advisory_dataset_version` without table locks during OSV sync.
+- **Soft-Delete Uniqueness:** Partial unique indexes (`WHERE deleted_at IS NULL`) on `users`, `organizations`, and `projects` allow deleted slugs/emails to be safely reclaimed after logical deletion.
+
+---
+
+## 7. Soft Deletion, Data Retention & Atomic OSV Lifecycle
+
+1. **Forward-Only Migrations:** Schema changes are authored as sequential SQL files (`migrations/000001_init.up.sql`) applied atomically as `securestack_owner` before API/worker startup.
+2. **Last-Owner Integrity:** Modifying or deleting an `owner` row in `organization_memberships` executes `SELECT id FROM organization_memberships WHERE organization_id = $1 AND role = 'owner' FOR UPDATE` inside a transaction and rejects the operation if `COUNT(*) <= 1`.
+3. **Soft Deletion Semantics (`users`, `organizations`, `projects`):**
+   - **Project soft delete:** Sets `projects.deleted_at = NOW()`, immediately clears `encrypted_credential = NULL`, `credential_nonce = NULL`, `credential_key_version = NULL` (enforced by `chk_project_deleted_no_credential`), cancels active `queued`/`running` scans for the project, deletes staged archive blobs via `BlobStore`, and records `project.soft_deleted` in `audit_logs`.
+   - **Organization soft delete:** Sets `organizations.deleted_at = NOW()`, cascades soft deletion + immediate PAT purge across all org projects, cancels active org scans, deletes staged org blobs, revokes all pending `organization_invitations` (`revoked_at = NOW()`), and records `org.soft_deleted` in `audit_logs`.
+   - **API Visibility:** All API queries filter `deleted_at IS NULL`; soft-deleted orgs and projects return `404 NOT_FOUND` on every route.
+4. **Data Retention & Automated Pruning Schedule:**
+
+| Data / Artifact | Retention Window | Cleanup Mechanism & Notes |
+| :--- | :--- | :--- |
+| **Ephemeral Scan Workspace (`/tmp/scans/<scan_id>`)** | `0 seconds` post-scan | `defer os.RemoveAll` runs unconditionally on completion, failure, cancellation, or panic. |
+| **Staged Upload Blobs (`BlobStore`)** | Immediate post-extract (`24 hours` orphan max) | Deleted immediately after successful archive extraction or terminal scan failure; orphan reaper sweeps blobs `> 24h` with no active scan. |
+| **Encrypted Git PATs** | Immediate purge on soft delete | Cleared synchronously (`NULL`) in the project/org soft-delete transaction. |
+| **Soft-Deleted Projects & Organizations** | `30 days` grace window | Background retention job hard-deletes rows where `deleted_at < NOW() - INTERVAL '30 days'` (cascading child findings/events/scans; `audit_logs.organization_id` becomes `NULL`). |
+| **Expired / Revoked Tokens (`refresh_tokens`, `organization_invitations`, `password_reset_tokens`)** | `30 days` past expiry/revocation | Periodic maintenance prunes terminal/expired rows older than `30 days`. |
+| **Historical Scans & `scan_findings`** | `180 days` (`SECURESTACK_SCAN_RETENTION_DAYS`) | Terminal scans older than retention window are pruned; `findings.first_seen_scan_id`/`last_seen_scan_id` and `finding_events.scan_id` are set to `NULL` via column-specific FKs so open/triaged findings persist. |
+| **Append-Only `audit_logs`** | `365 days` (`SECURESTACK_AUDIT_RETENTION_DAYS`) | Retained for compliance across org deletions (`ON DELETE SET NULL`), then pruned once `created_at` exceeds `365 days`. |
+| **OSV Dataset Generations & Sync Runs** | `15 minutes` old generation grace; `90 days` `advisory_sync_runs` | `securestack_advisory_sync` deletes `dataset_version < active_version` rows only after a `15m` grace window (3x max scan duration) so active scans finish cleanly. |
+
+5. **Atomic OSV Dataset Replacement Sequence:**
+   - Validate feed/bundle manifest & SHA-256 checksum -> insert `advisory_sync_runs` (`status = 'running'`).
+   - Bulk-load (`COPY`) normalized advisories with `dataset_version = active_version + 1`.
+   - Verify non-zero ecosystem counts and sanity thresholds (abort and delete staged version on failure, leaving `active_version` untouched).
+   - Atomically update `advisory_dataset_state SET active_version = next_version, last_synced_at = NOW(), last_status = 'succeeded', ... WHERE id = 1` and mark `advisory_sync_runs.status = 'succeeded'`.
+   - Delete superseded `vulnerability_advisories` generations after the `15-minute` grace window.
