@@ -762,14 +762,28 @@ func (s *PGStore) AcceptInvitation(ctx context.Context, tokenHash []byte, userID
 	return orgID, tenant.Role(roleStr), tx.Commit(ctx)
 }
 
+func buildCreateProjectInsert(p Project) (string, []any) {
+	id := p.ID
+	if id == uuid.Nil {
+		id = uuid.New()
+	}
+	const query = `
+			INSERT INTO projects (id, organization_id, name, slug, source_type, repository_url, default_branch, encrypted_credential, credential_nonce, credential_key_version)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			RETURNING id, organization_id, name, slug, source_type, repository_url, default_branch, (encrypted_credential IS NOT NULL), created_at, updated_at
+		`
+	args := []any{
+		id, p.OrganizationID, p.Name, strings.ToLower(p.Slug), p.SourceType,
+		p.RepositoryURL, p.DefaultBranch, p.EncryptedCredential, p.CredentialNonce, p.CredentialKeyVersion,
+	}
+	return query, args
+}
+
 func (s *PGStore) CreateProject(ctx context.Context, p Project) (Project, error) {
 	var out Project
+	query, args := buildCreateProjectInsert(p)
 	err := db.WithTenantTx(ctx, s.pool, p.OrganizationID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
-			INSERT INTO projects (organization_id, name, slug, source_type, repository_url, default_branch, encrypted_credential, credential_nonce, credential_key_version)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			RETURNING id, organization_id, name, slug, source_type, repository_url, default_branch, (encrypted_credential IS NOT NULL), created_at, updated_at
-		`, p.OrganizationID, p.Name, strings.ToLower(p.Slug), p.SourceType, p.RepositoryURL, p.DefaultBranch, p.EncryptedCredential, p.CredentialNonce, p.CredentialKeyVersion).
+		return tx.QueryRow(ctx, query, args...).
 			Scan(&out.ID, &out.OrganizationID, &out.Name, &out.Slug, &out.SourceType, &out.RepositoryURL, &out.DefaultBranch, &out.HasRepositoryToken, &out.CreatedAt, &out.UpdatedAt)
 	})
 	if isUniqueViolation(err) {
