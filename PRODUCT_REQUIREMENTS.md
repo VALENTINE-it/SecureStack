@@ -1,6 +1,6 @@
 # SecureStack — Product Requirements Document (PRD)
 
-**Version:** 1.0 (MVP — Phase 0 Draft)  
+**Version:** 1.1 (MVP — Phase 0.1 Finalized)  
 **Status:** Finalized Architecture Specification  
 **Target Stack:** Go 1.22+, React 18 + Vite (TypeScript), PostgreSQL 16, REST (`/api/v1`), Docker
 
@@ -8,7 +8,7 @@
 
 ## 1. Product Overview & Target Audience
 
-### 1.0 Vision
+### 1.1 Vision
 **SecureStack** is a developer-first application security (AppSec) SaaS platform built for small development teams (2–50 engineers) and early-stage startups. It gives engineering teams immediate visibility into vulnerable third-party dependencies and accidentally committed secrets without requiring dedicated security engineers, complex CI/CD integrations, or heavyweight enterprise tooling.
 
 ### 1.2 Core Value Proposition
@@ -32,7 +32,7 @@ The MVP delivers **six core capabilities** via a web application (`React 18 + Vi
 ### 2.1 Core MVP Features
 
 #### Feature 1: User Authentication
-- **FR-1.0 Registration:** Users can register with `email`, `password` (12–128 characters), and `full_name`. Passwords are hashed using Argon2id.
+- **FR-1.1 Registration:** Users can register with `email`, `password` (12–128 characters), and `full_name`. Passwords are hashed using Argon2id.
 - **FR-1.2 Login & Token Lifecycle:** Users authenticate with email and password to receive a short-lived JWT access token (15 minutes, kept in memory by the SPA and sent via `Authorization: Bearer <token>`) and an opaque refresh token (7 days, stored in an `HttpOnly; Secure; SameSite=Strict` cookie scoped to `/api/v1/auth`).
 - **FR-1.3 Token Rotation & Logout:** Refresh tokens rotate on every use with family-based reuse detection. Logout revokes the active refresh token family and clears the cookie.
 - **FR-1.4 Profile & Context:** Authenticated users can fetch their profile and list of organization memberships (`GET /api/v1/auth/me`).
@@ -147,5 +147,61 @@ Secrets do not have CVSS scores; each built-in rule assigns a fixed severity bas
 
 ---
 
+## 5. Finding Deduplication & Lifecycle Rules
 
-<!-- Phase 0.1 acceptance and edge-case sections pending final sign-off -->
+### 5.1 Deterministic Fingerprinting
+Every finding has a unique `fingerprint` scoped to `(organization_id, project_id, fingerprint)`:
+- **Dependency findings:** `SHA-256("dep:" || ecosystem || ":" || package_name || ":" || manifest_path || ":" || advisory_id)`
+- **Secret findings:** `HMAC-SHA256(pepper, organization_id || ":" || project_id || ":" || rule_id || ":" || file_path || ":" || raw_secret)`
+
+### 5.2 Cross-Scan State Transitions
+When a scan transitions to `completed`, its emitted findings are reconciled against existing project findings inside a single transaction:
+1. **New match (no existing fingerprint):** Insert finding with `status = 'open'`; record `scan_findings.disposition = 'new'` and `finding_events.event_type = 'created'`.
+2. **Existing active (`open` or `in_progress`):** Update `last_seen_at`, `last_seen_scan_id`, and mutable location metadata (e.g., line number or installed version); record `scan_findings.disposition = 'existing'`.
+3. **Existing `resolved`:** Reopen to `status = 'open'`, update `last_seen_at`, clear `resolved_at`; record `scan_findings.disposition = 'reopened'` and `finding_events.event_type = 'reopened'`.
+4. **Existing `false_positive` or `ignored`:** Preserve suppressed status, update `last_seen_at` and `last_seen_scan_id`, record `scan_findings.disposition = 'existing'`.
+5. **Missing from completed full scan:** For any existing finding on the project with `status IN ('open', 'in_progress')` that was **not** detected in the completed scan, automatically transition to `status = 'resolved'`, set `resolved_at = NOW()`, and append `finding_events.event_type = 'auto_resolved'`.
+
+> **Note:** `failed` or `canceled` scans must **never** auto-resolve existing findings.
+
+---
+
+## 6. Non-Functional Requirements
+
+| Category | Requirement |
+| :--- | :--- |
+| **API Performance** | 95th percentile (p95) response time `< 250 ms` for authenticated read/list endpoints under nominal MVP load (up to 10k findings/org). |
+| **Scan Execution Bounds** | Hard scan timeout of `5 minutes`; per-scanner timeout of `2 minutes`; max `3` concurrent active (`queued` + `running`) scans per organization. |
+| **Upload & Repo Limits** | Max archive upload `50 MB` compressed (`BlobStore` local persistent volume), `250 MB` uncompressed, max `10,000` files; Git clones shallow (`--depth=1`) with `100 MB` pack/checkout cap, submodules disabled, and isolated Git env/config. |
+| **Advisory Freshness & Sync** | Supports `online` HTTPS OSV sync and `offline` bundle import; atomic generation-keyed dataset swap (`0` blocking reads); `fresh` / `stale` (`> 48h` default) / `missing` (`503` readiness) tracking. |
+| **Data Retention & Soft Delete** | Immediate ephemeral workspace wipe; `24h` orphan blob reaper; immediate PAT purge on project/org soft delete; `30d` soft-deleted org/project grace window; `30d` expired/revoked token cleanup; `180d` scan pruning; `365d` audit log retention. |
+| **Availability & Recovery** | Graceful worker shutdown; stale worker leases (`> 2 minutes` without heartbeat) automatically reclaimed and retried up to `3` attempts. |
+| **Frontend & Browser Support** | Latest 2 stable versions of Chrome, Firefox, Edge, and Safari; responsive desktop/tablet layout (minimum 1024px primary layout, usable down to 375px). |
+| **Observability Hygiene** | Structured JSON logs with `request_id`, `organization_id` (when scoped), and `scan_id`; zero secrets, passwords, PATs, or JWTs in logs. |
+
+---
+
+## 7. MVP Acceptance Criteria
+
+A release candidate meets MVP acceptance only when all criteria below are verified by automated tests or reproducible QA checks:
+
+1. **Authentication, Rotation & Out-of-Band Tokens:**
+   - User can register, log in, silently refresh an expired access token via cookie, change password, and log out.
+   - Reusing an already-rotated refresh token or losing a concurrent refresh race revokes the entire token family and returns `401`.
+   - JWT `kid` keyring rotation transitions cleanly from old key to new key; invitation and operator password-reset tokens are `SHA-256`-hashed, expiring, single-use, and revocable with zero SMTP dependency.
+2. **Organization Isolation, RBAC & Soft Deletion:**
+   - Cross-organization API requests and soft-deleted org/project requests return `404`; PostgreSQL Row-Level Security (`NOBYPASSRLS`) and hardened `SECURITY DEFINER` worker functions block cross-tenant access across both API and worker pools.
+   - All 4 roles (`owner`, `admin`, `member`, `viewer`) enforce the Section 3 permission matrix; demoting/removing the last `owner` fails with `409`.
+3. **Project & Scan Lifecycle:**
+   - Users (`admin`+) can create `git_url` (with optional encrypted PAT; strict HTTPS/port-443/non-IP-literal SSRF validation) and `archive_upload` projects; PATs are never returned in any API response and are immediately purged on soft delete.
+   - Triggering a Git scan or uploading a `.zip`/`.tar.gz` archive (persisted via `LocalBlobStore`) returns `202 Accepted` with `status = 'queued'`, transitions through `running` to `completed` (or `failed`/`canceled`), and supports cancellation.
+4. **Dependency Scanning & OSV Intelligence:**
+   - Fixture repositories for Go (`go.mod`/`go.sum`), npm (`package-lock.json`/`yarn.lock`/`pnpm-lock.yaml`), and PyPI (`requirements.txt`/`poetry.lock`/`Pipfile.lock`) accurately match OSV advisories in both online and offline bundle modes without invoking external package managers.
+   - Atomic OSV dataset replacement swaps generations without blocking active scans, tracks freshness (`fresh`/`stale`/`missing`), and passes patched-version false-positive boundary tests.
+5. **Secrets Detection, Zero-Prefix Redaction & Adversarial/FP Suites:**
+   - Fixture secrets (AWS, GitHub, PEM, high-entropy tokens) are detected, assigned accurate severity, fingerprinted via HMAC-SHA256, and replaced completely with zero-prefix `[REDACTED]` in `findings`, `finding_events`, logs, and API responses. Raw secret substrings never appear in DB dumps, captured logs, or HTTP payloads.
+   - Automated false-positive corpus (`0` mandatory-exclusion FPs, `< 2%` overall FP rate) and adversarial secret tests (multi-secret lines, overlapping spans, `200`-char boundary, 1 MiB ReDoS latency/memory limits) pass.
+6. **Findings Management & Deduplication:**
+   - Re-running a scan does not duplicate findings; removing a vulnerability/secret auto-resolves the finding; reintroducing it reopens it; `false_positive`/`ignored` require `status_reason` and stay suppressed across rescans.
+7. **Security Dashboard & Readiness:**
+   - Dashboard summary returns accurate severity counts, type breakdown, recent scans, top affected projects, 30-day open/resolved trends, and `advisory_intelligence` freshness scoped to the active organization (and optional project filter). `/api/v1/ready` reports `503` when advisory dataset state is `missing`.
