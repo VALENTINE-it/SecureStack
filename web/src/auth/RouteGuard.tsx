@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
+import { PinwheelLoader } from '../components/PinwheelLoader';
 import { useAuth } from './AuthContext';
 
 export function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -8,8 +9,8 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f7f7f5] text-sm font-medium text-[#86878d]">
-        Verifying session…
+      <div className="flex min-h-screen items-center justify-center bg-[#f7f7f5]">
+        <PinwheelLoader label="Verifying session…" />
       </div>
     );
   }
