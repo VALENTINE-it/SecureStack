@@ -214,6 +214,36 @@ func (r *Runner) processScan(parentCtx context.Context, job store.ClaimedScan) {
 		workDir = extractDir
 	}
 
-	_ = dsState
-	_ = workDir
+	// Phase 2: Offline Static Scanning
+	target := scanner.ScanTarget{
+		OrganizationID:         job.OrganizationID,
+		ProjectID:              job.ProjectID,
+		ScanID:                 job.ScanID,
+		RootDir:                workDir,
+		CommitSHA:              commitSHA,
+		AdvisoryDatasetVersion: dsState.ActiveVersion,
+	}
+
+	var allFindings []scanner.RawFinding
+	for _, scImpl := range r.scanners {
+		if errors.Is(scanCtx.Err(), context.Canceled) {
+			_ = r.store.MarkScanCanceled(parentCtx, job.OrganizationID, job.ScanID)
+			return
+		}
+		subCtx, subCancel := context.WithTimeout(scanCtx, PerScannerTimeout)
+		emitted, serr := scImpl.Scan(subCtx, target)
+		subCancel()
+		if serr != nil {
+			_ = r.store.MarkScanFailed(parentCtx, job.OrganizationID, job.ScanID, "SCANNER_ERROR", fmt.Sprintf("%s scanner failed", scImpl.Name()), false, time.Now())
+			return
+		}
+		allFindings = append(allFindings, emitted...)
+	}
+
+	// Phase 3: Transactional Finding Reconciliation
+	if _, _, _, err := r.store.ReconcileScanResults(scanCtx, job.OrganizationID, job.ProjectID, job.ScanID, commitSHA, dsState.ActiveVersion, allFindings); err != nil {
+		_ = r.store.MarkScanFailed(parentCtx, job.OrganizationID, job.ScanID, "RECONCILE_ERROR", "Failed to persist findings", true, time.Now().Add(30*time.Second))
+		return
+	}
+	r.logger.Info("scan completed", "organization_id", job.OrganizationID, "scan_id", job.ScanID, "findings", len(allFindings))
 }
