@@ -107,4 +107,125 @@ CREATE POLICY tenant_isolation_finding_events ON public.finding_events
     USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
 
--- Queue definer functions pending
+-- Queue definer policies on projects & scans
+CREATE POLICY queue_definer_projects_select ON public.projects
+    FOR SELECT TO securestack_queue_definer
+    USING (deleted_at IS NULL);
+
+CREATE POLICY queue_definer_scans_select ON public.scans
+    FOR SELECT TO securestack_queue_definer
+    USING (status IN ('queued', 'running'));
+
+CREATE POLICY queue_definer_scans_update ON public.scans
+    FOR UPDATE TO securestack_queue_definer
+    USING (status IN ('queued', 'running'))
+    WITH CHECK (status IN ('running', 'failed'));
+
+CREATE POLICY tenant_isolation_audit_logs_select ON public.audit_logs
+    FOR SELECT TO securestack_api, securestack_worker
+    USING (
+        organization_id IS NOT NULL
+        AND organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+    );
+
+CREATE POLICY tenant_isolation_audit_logs_insert ON public.audit_logs
+    FOR INSERT TO securestack_api, securestack_worker
+    WITH CHECK (
+        organization_id IS NULL
+        OR organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+    );
+
+-- Hardened SECURITY DEFINER worker functions
+CREATE OR REPLACE FUNCTION public.claim_next_scan(
+    p_worker_id TEXT,
+    p_max_org_running INT DEFAULT 3
+)
+RETURNS TABLE (
+    scan_id UUID,
+    organization_id UUID,
+    project_id UUID
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_worker_id IS NULL OR length(btrim(p_worker_id)) = 0 OR length(p_worker_id) > 128 THEN
+        RAISE EXCEPTION 'invalid worker_id' USING ERRCODE = '22023';
+    END IF;
+    IF p_max_org_running IS NULL OR p_max_org_running < 1 OR p_max_org_running > 10 THEN
+        RAISE EXCEPTION 'p_max_org_running out of bounds [1..10]' USING ERRCODE = '22023';
+    END IF;
+
+    RETURN QUERY
+    WITH running_counts AS (
+        SELECT s_run.organization_id, COUNT(*)::INT AS active_cnt
+        FROM public.scans s_run
+        WHERE s_run.status = 'running' AND s_run.lease_expires_at >= NOW()
+        GROUP BY s_run.organization_id
+    ),
+    candidate AS (
+        SELECT s.id
+        FROM public.scans s
+        JOIN public.organizations o ON o.id = s.organization_id AND o.deleted_at IS NULL
+        JOIN public.projects p ON p.organization_id = s.organization_id AND p.id = s.project_id AND p.deleted_at IS NULL
+        LEFT JOIN running_counts rc ON rc.organization_id = s.organization_id
+        WHERE (
+            (s.status = 'queued' AND s.next_run_at <= NOW())
+            OR (s.status = 'running' AND s.lease_expires_at < NOW() AND s.attempt_count < s.max_attempts)
+        )
+        AND s.cancel_requested_at IS NULL
+        AND COALESCE(rc.active_cnt, 0) < p_max_org_running
+        ORDER BY s.next_run_at ASC, s.created_at ASC
+        LIMIT 1
+        FOR UPDATE OF s SKIP LOCKED
+    )
+    UPDATE public.scans s
+    SET status = 'running',
+        worker_id = p_worker_id,
+        attempt_count = s.attempt_count + 1,
+        started_at = COALESCE(s.started_at, NOW()),
+        lease_expires_at = NOW() + INTERVAL '2 minutes'
+    FROM candidate c
+    WHERE s.id = c.id
+    RETURNING s.id, s.organization_id, s.project_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fail_exhausted_scans()
+RETURNS TABLE (
+    scan_id UUID,
+    organization_id UUID
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY
+    WITH expired AS (
+        SELECT s.id
+        FROM public.scans s
+        WHERE s.status = 'running'
+          AND s.lease_expires_at < NOW()
+          AND s.attempt_count >= s.max_attempts
+        FOR UPDATE OF s SKIP LOCKED
+    )
+    UPDATE public.scans s
+    SET status = 'failed',
+        error_code = 'WORKER_LEASE_EXHAUSTED',
+        error_message = 'Scan failed after exceeding maximum worker retry attempts',
+        completed_at = NOW()
+    FROM expired e
+    WHERE s.id = e.id
+    RETURNING s.id, s.organization_id;
+END;
+$$;
+
+ALTER FUNCTION public.claim_next_scan(TEXT, INT) OWNER TO securestack_queue_definer;
+ALTER FUNCTION public.fail_exhausted_scans() OWNER TO securestack_queue_definer;
+
+REVOKE ALL ON FUNCTION public.claim_next_scan(TEXT, INT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.fail_exhausted_scans() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.claim_next_scan(TEXT, INT) TO securestack_worker;
+GRANT EXECUTE ON FUNCTION public.fail_exhausted_scans() TO securestack_worker;
