@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { AppShell } from '../components/AppShell';
+import { PinwheelLoader } from '../components/PinwheelLoader';
 import {
   FindingStatusBadge,
   formatRelativeTime,
@@ -50,8 +51,8 @@ export function ScanDetailPage() {
       </div>
 
       {!scan ? (
-        <div className="rounded-2xl border border-[#e8e7e3] bg-white p-8 text-center text-sm text-[#86878d]">
-          Loading scan…
+        <div className="flex items-center justify-center rounded-2xl border border-[#e8e7e3] bg-white p-10">
+          <PinwheelLoader label="Loading scan…" />
         </div>
       ) : (
         <div className="space-y-4">
