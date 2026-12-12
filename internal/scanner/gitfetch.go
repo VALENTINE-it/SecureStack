@@ -236,6 +236,89 @@ func safeGitOrigin(u *url.URL) (string, error) {
 	return origin, nil
 }
 
-func writeBasicAuthGitConfig(_, _ string, _ []byte) (string, error) { return "", errors.New("credential config unimplemented") }
-func wipeAndRemoveFile(p string) { _ = os.Remove(p) }
-func scrubSecretFromBytes(msg, _ []byte) []byte { return append([]byte(nil), msg...) }
+// writeBasicAuthGitConfig writes an origin-scoped Git extraHeader configuration file
+// containing strictly base64-encoded Basic credentials. No shell interpreter is ever invoked
+// and base64 output is strictly [A-Za-z0-9+/=], preventing INI/header/shell injection.
+func writeBasicAuthGitConfig(auxDir, origin string, token []byte) (string, error) {
+	const userPrefix = "x-access-token:"
+	rawCred := make([]byte, 0, len(userPrefix)+len(token))
+	rawCred = append(rawCred, userPrefix...)
+	rawCred = append(rawCred, token...)
+	defer clear(rawCred)
+
+	b64Buf := make([]byte, base64.StdEncoding.EncodedLen(len(rawCred)))
+	base64.StdEncoding.Encode(b64Buf, rawCred)
+	defer clear(b64Buf)
+
+	var cfg bytes.Buffer
+	defer clear(cfg.Bytes())
+	cfg.WriteString("[http \"")
+	cfg.WriteString(origin)
+	cfg.WriteString("\"]\n\textraHeader = Authorization: Basic ")
+	cfg.Write(b64Buf)
+	cfg.WriteByte('\n')
+
+	credCfgPath := filepath.Join(auxDir, "cred.cfg")
+	f, err := os.OpenFile(credCfgPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create credential config: %w", err)
+	}
+	_, werr := f.Write(cfg.Bytes())
+	cerr := f.Close()
+	if werr != nil {
+		wipeAndRemoveFile(credCfgPath)
+		return "", fmt.Errorf("write credential config: %w", werr)
+	}
+	if cerr != nil {
+		wipeAndRemoveFile(credCfgPath)
+		return "", fmt.Errorf("close credential config: %w", cerr)
+	}
+	return credCfgPath, nil
+}
+
+func wipeAndRemoveFile(path string) {
+	if path == "" {
+		return
+	}
+	if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+		if f, oerr := os.OpenFile(path, os.O_WRONLY, 0o600); oerr == nil {
+			zeros := make([]byte, info.Size())
+			_, _ = f.WriteAt(zeros, 0)
+			_ = f.Close()
+		}
+	}
+	_ = os.Remove(path)
+}
+
+func scrubSecretFromBytes(msg, token []byte) []byte {
+	out := append([]byte(nil), msg...)
+	if len(token) == 0 {
+		return out
+	}
+
+	rawCred := make([]byte, 0, len("x-access-token:")+len(token))
+	rawCred = append(rawCred, "x-access-token:"...)
+	rawCred = append(rawCred, token...)
+	defer clear(rawCred)
+
+	candidates := [][]byte{
+		token,
+		[]byte(base64.StdEncoding.EncodeToString(token)),
+		[]byte(base64.StdEncoding.EncodeToString(rawCred)),
+	}
+	tokenStr := string(token)
+	if qe := url.QueryEscape(tokenStr); qe != "" && qe != tokenStr {
+		candidates = append(candidates, []byte(qe))
+	}
+	if pe := url.PathEscape(tokenStr); pe != "" && pe != tokenStr {
+		candidates = append(candidates, []byte(pe))
+	}
+
+	redacted := []byte("[REDACTED]")
+	for _, c := range candidates {
+		if len(c) > 0 {
+			out = bytes.ReplaceAll(out, c, redacted)
+		}
+	}
+	return out
+}
