@@ -147,4 +147,91 @@ func extractZip(archivePath, absDest string) error {
 	return nil
 }
 
-func extractTarGz(_ string, _ string) error { return errors.New("tar.gz extraction pending") }
+func extractTarGz(archivePath, absDest string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	gz, err := gzip.NewReader(io.LimitReader(f, MaxArchiveCompressedBytes+1))
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	var entries int
+	var totalBytes int64
+
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		entries++
+		if entries > MaxArchiveEntries {
+			return ErrArchiveTooLarge
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeDir, tar.TypeReg:
+		case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
+			continue
+		default:
+			// Reject TypeSymlink, TypeLink (hardlink), TypeFifo, TypeChar, TypeBlock
+			return ErrSymlinkEntry
+		}
+
+		rel, err := sanitizeArchiveRelPath(hdr.Name)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			continue
+		}
+		targetPath := filepath.Join(absDest, rel)
+		if !strings.HasPrefix(targetPath, absDest+string(filepath.Separator)) {
+			return ErrZipSlip
+		}
+
+		if hdr.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(targetPath, 0o700); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+			return err
+		}
+		written, werr := copyBoundedFile(tr, targetPath, MaxArchiveUncompressedBytes-totalBytes)
+		if werr != nil {
+			return werr
+		}
+		totalBytes += written
+	}
+	return nil
+}
+
+func copyBoundedFile(r io.Reader, dest string, remaining int64) (int64, error) {
+	if remaining < 0 {
+		return 0, ErrArchiveTooLarge
+	}
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer out.Close()
+
+	n, err := io.Copy(out, io.LimitReader(r, remaining+1))
+	if err != nil {
+		return 0, err
+	}
+	if n > remaining {
+		return 0, ErrArchiveTooLarge
+	}
+	return n, nil
+}
