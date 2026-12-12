@@ -1,0 +1,217 @@
+package netguard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+var (
+	ErrInvalidRepoURL   = errors.New("repository_url must be https:// on port 443 with a non-IP hostname")
+	ErrInvalidBranchRef = errors.New("invalid git branch reference")
+	ErrSSRFBlocked      = errors.New("destination IP address blocked by SSRF policy")
+	ErrRedirectBlocked  = errors.New("HTTP redirect blocked by security policy")
+)
+
+var branchRefRegex = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,255}$`)
+
+var blockedCIDRs = mustParseCIDRs(
+	"0.0.0.0/8",
+	"10.0.0.0/8",
+	"100.64.0.0/10",
+	"127.0.0.0/8",
+	"169.254.0.0/16",
+	"172.16.0.0/12",
+	"192.0.0.0/24",
+	"192.0.2.0/24",
+	"192.168.0.0/16",
+	"198.18.0.0/15",
+	"198.51.100.0/24",
+	"203.0.113.0/24",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
+	"::/128",
+	"::1/128",
+	"::ffff:0:0/96",
+	"64:ff9b::/96",
+	"64:ff9b:1::/48",
+	"100::/64",
+	"fc00::/7",
+	"fe80::/10",
+	"ff00::/8",
+	"2001:db8::/32",
+)
+
+func mustParseCIDRs(cidrs ...string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, c := range cidrs {
+		out = append(out, netip.MustParsePrefix(c))
+	}
+	return out
+}
+
+// IsBlockedIP checks an address (including unmapped IPv4-in-IPv6) against the SSRF deny-list.
+func IsBlockedIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	for _, p := range blockedCIDRs {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateRepositoryURL enforces HTTPS-only, port 443, no embedded userinfo, and no IP literals.
+func ValidateRepositoryURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, ErrInvalidRepoURL
+	}
+	if !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return nil, ErrInvalidRepoURL
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return nil, ErrInvalidRepoURL
+	}
+	host := strings.TrimSuffix(u.Hostname(), ".")
+	if host == "" || strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".internal") || strings.HasSuffix(strings.ToLower(host), ".local") {
+		return nil, ErrInvalidRepoURL
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil, ErrInvalidRepoURL
+	}
+	// Reject decimal/octal/hex single-label IPv4 representations (e.g. 2130706433 or 0x7f000001)
+	if _, err := strconv.ParseUint(host, 0, 64); err == nil {
+		return nil, ErrInvalidRepoURL
+	}
+	if strings.Contains(host, ":") || !strings.Contains(host, ".") {
+		return nil, ErrInvalidRepoURL
+	}
+	return u, nil
+}
+
+// ValidateBranchRef validates branch refs and rejects Git option injection or traversal.
+func ValidateBranchRef(branch string) error {
+	b := strings.TrimSpace(branch)
+	if b == "" || strings.HasPrefix(b, "-") || strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") {
+		return ErrInvalidBranchRef
+	}
+	if strings.Contains(b, "..") || strings.Contains(b, "@{") || !branchRefRegex.MatchString(b) {
+		return ErrInvalidBranchRef
+	}
+	return nil
+}
+
+// HostResolver abstracts DNS lookup for deterministic DNS-rebinding tests.
+type HostResolver interface {
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
+}
+
+// PinnedDialer resolves DNS once, rejects if any resolved IP is blocked, and
+// dials the exact validated IP literal directly (eliminating DNS rebinding TOCTOU).
+type PinnedDialer struct {
+	Resolver HostResolver
+	Timeout  time.Duration
+}
+
+func NewPinnedDialer(resolver HostResolver) *PinnedDialer {
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	return &PinnedDialer{
+		Resolver: resolver,
+		Timeout:  15 * time.Second,
+	}
+}
+
+func (d *PinnedDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid target address: %w", err)
+	}
+	if port != "443" {
+		return nil, fmt.Errorf("%w: non-443 port %s", ErrSSRFBlocked, port)
+	}
+
+	ips, err := d.Resolver.LookupIPAddr(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return nil, fmt.Errorf("%w: lookup failed", ErrSSRFBlocked)
+	}
+
+	validated := make([]netip.Addr, 0, len(ips))
+	for _, entry := range ips {
+		if IsBlockedIP(entry.IP) {
+			return nil, fmt.Errorf("%w: %s", ErrSSRFBlocked, entry.IP.String())
+		}
+		a, ok := netip.AddrFromSlice(entry.IP)
+		if !ok {
+			return nil, ErrSSRFBlocked
+		}
+		validated = append(validated, a.Unmap())
+	}
+
+	dialer := &net.Dialer{Timeout: d.Timeout}
+	var lastErr error
+	for _, ip := range validated {
+		target := net.JoinHostPort(ip.String(), port)
+		conn, derr := dialer.DialContext(ctx, network, target)
+		if derr == nil {
+			return conn, nil
+		}
+		lastErr = derr
+	}
+	return nil, lastErr
+}
+
+// SafeHTTPClient returns an HTTP client using PinnedDialer and strict redirect validation.
+func SafeHTTPClient(dialer *PinnedDialer, allowedHosts []string) *http.Client {
+	if dialer == nil {
+		dialer = NewPinnedDialer(nil)
+	}
+	transport := &http.Transport{
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		DisableKeepAlives:     true,
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   60 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return fmt.Errorf("%w: too many redirects", ErrRedirectBlocked)
+			}
+			if !strings.EqualFold(req.URL.Scheme, "https") {
+				return fmt.Errorf("%w: non-https redirect", ErrRedirectBlocked)
+			}
+			if len(allowedHosts) > 0 && !slices.Contains(allowedHosts, strings.ToLower(req.URL.Hostname())) {
+				return fmt.Errorf("%w: host %s not allowlisted", ErrRedirectBlocked, req.URL.Hostname())
+			}
+			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[len(via)-1].URL.Host) {
+				req.Header.Del("Authorization")
+				req.Header.Del("Cookie")
+			}
+			return nil
+		},
+	}
+}
+
+// ConnectProxy pending implementation
