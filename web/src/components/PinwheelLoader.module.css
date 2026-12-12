@@ -16,6 +16,9 @@
   width: var(--uib-size);
 }
 
+:global(html.dark) .pinwheel {
+  --uib-color: #d8dbe0;
+}
 
 .line {
   position: absolute;
