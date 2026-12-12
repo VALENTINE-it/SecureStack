@@ -172,5 +172,45 @@ func (s *LocalBlobStore) Open(ctx context.Context, key string, expectedSHA256 st
 	return f, nil
 }
 
-func (s *LocalBlobStore) Delete(_ context.Context, _ string) error { return nil }
-func (s *LocalBlobStore) ListExpiredKeys(_ context.Context, _ time.Duration) ([]string, error) { return nil, nil }
+// Delete removes a blob safely by validated key.
+func (s *LocalBlobStore) Delete(_ context.Context, key string) error {
+	full, err := s.resolveSafePath(key)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(full)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// ListExpiredKeys enumerates stored blob keys whose mtime exceeds olderThan.
+func (s *LocalBlobStore) ListExpiredKeys(_ context.Context, olderThan time.Duration) ([]string, error) {
+	cutoff := time.Now().Add(-olderThan)
+	var expired []string
+	orgsDir := filepath.Join(s.baseDir, "orgs")
+	if _, err := os.Stat(orgsDir); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	err := filepath.WalkDir(orgsDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if info.ModTime().Before(cutoff) {
+			rel, err := filepath.Rel(s.baseDir, path)
+			if err == nil {
+				expired = append(expired, filepath.ToSlash(rel))
+			}
+		}
+		return nil
+	})
+	return expired, err
+}
