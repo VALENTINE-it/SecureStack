@@ -1,0 +1,21 @@
+# Opt-in local development override:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+# Ephemeral cryptographic secrets are generated at startup when omitted in explicit dev mode.
+services:
+  api:
+    environment:
+      SECURESTACK_DEV_MODE: "true"
+      SECURESTACK_USE_MEMSTORE: ${SECURESTACK_USE_MEMSTORE:-true}
+      SECURESTACK_DEV_SEED: ${SECURESTACK_DEV_SEED:-false}
+      SECURESTACK_FRONTEND_ORIGIN: ${SECURESTACK_FRONTEND_ORIGIN:-http://localhost:3000}
+      SECURESTACK_DATABASE_URL: ${SECURESTACK_API_DATABASE_URL:-}
+      SECURESTACK_JWT_KEYS: ${SECURESTACK_JWT_KEYS:-}
+      SECURESTACK_CREDENTIAL_KEY: ${SECURESTACK_CREDENTIAL_KEY:-}
+      SECURESTACK_SECRET_PEPPER: ${SECURESTACK_SECRET_PEPPER:-}
+
+  worker:
+    environment:
+      SECURESTACK_DEV_MODE: "true"
+      SECURESTACK_JWT_KEYS: ${SECURESTACK_JWT_KEYS:-}
+      SECURESTACK_CREDENTIAL_KEY: ${SECURESTACK_CREDENTIAL_KEY:-}
+      SECURESTACK_SECRET_PEPPER: ${SECURESTACK_SECRET_PEPPER:-}
