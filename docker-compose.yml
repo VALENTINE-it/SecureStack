@@ -76,6 +76,17 @@ services:
     networks:
       - internal
 
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    depends_on:
+      - api
+    ports:
+      - "3000:80"
+    networks:
+      - internal
+
 volumes:
   pg_data:
   blob_data:
