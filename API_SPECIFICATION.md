@@ -1,6 +1,6 @@
 # SecureStack — REST API Specification
 
-**Version:** 1.0 (MVP — Phase 0 Draft)  
+**Version:** 1.1 (MVP — Phase 0.1 Finalized)  
 **Base URL:** `/api/v1`  
 **Content Type:** `application/json` (except `multipart/form-data` on archive scan upload)
 
@@ -8,7 +8,7 @@
 
 ## 1. API Conventions
 
-### 1.0 Authentication & Transport
+### 1.1 Authentication & Transport
 - **Access Token:** Sent via `Authorization: Bearer <jwt>` on all protected endpoints (`15m` TTL, signed with `kid` keyring).
 - **Refresh Cookie:** `ss_refresh_token` (`HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`, `7d` TTL) used exclusively by `/api/v1/auth/refresh` and `/api/v1/auth/logout`.
 - **Cross-Tenant & Soft-Delete Behavior:** Any `/api/v1/orgs/{orgId}/...` request where the authenticated user is not a member of `orgId` — or where the organization or target project is soft-deleted (`deleted_at IS NOT NULL`) — returns **`404 Not Found`** (`NOT_FOUND`) to prevent ID enumeration.
@@ -373,4 +373,148 @@ Triggers an asynchronous archive scan (`projects.source_type` must be `archive_u
 
 ## 7. Findings Endpoints
 
-<!-- Phase 0.1 acceptance and edge-case sections pending final sign-off -->
+### `GET /api/v1/orgs/{orgId}/findings`
+- **Auth / Role:** `viewer`+
+- **Query Params:** `page`, `per_page`, `project_id`, `finding_type` (`dependency|secret`), `severity` (comma-separated), `status` (comma-separated), `assigned_to` (`UUID` or `unassigned`), `search`, `sort` (`severity|last_seen_at|first_seen_at`, default `-severity,-last_seen_at`).
+- **Responses:** `200 OK`
+```json
+{
+  "data": [
+    {
+      "id": "66666666-6666-6666-6666-666666666666",
+      "organization_id": "11111111-1111-1111-1111-111111111111",
+      "project_id": "33333333-3333-3333-3333-333333333333",
+      "finding_type": "secret",
+      "severity": "critical",
+      "status": "open",
+      "status_reason": null,
+      "rule_id": "aws-access-key-id",
+      "title": "Hardcoded AWS Access Key ID",
+      "file_path": "internal/config/aws.go",
+      "line_start": 18,
+      "line_end": 18,
+      "metadata": {
+        "redacted_preview": "[REDACTED]",
+        "redacted_snippet": "const awsKey = \"[REDACTED]\""
+      },
+      "assigned_to": null,
+      "first_seen_at": "2026-12-07T07:11:00Z",
+      "last_seen_at": "2026-12-07T07:11:00Z",
+      "resolved_at": null
+    }
+  ],
+  "pagination": { "page": 1, "per_page": 25, "total_items": 1, "total_pages": 1 }
+}
+```
+
+### `GET /api/v1/orgs/{orgId}/findings/{findingId}`
+- **Auth / Role:** `viewer`+
+- **Responses:** `200 OK` (full finding detail including `description`, `first_seen_scan_id`, `last_seen_scan_id`, `metadata` — dependency metadata includes `ecosystem`, `package_name`, `installed_version`, `fixed_versions`, `cvss_score`, `advisory_url`; secret metadata strictly contains zero-prefix `[REDACTED]` fields only), `404 NOT_FOUND`.
+
+### `PATCH /api/v1/orgs/{orgId}/findings/{findingId}`
+- **Auth / Role:** `member`+
+- **Request:**
+```json
+{
+  "status": "false_positive",
+  "status_reason": "Synthetic test fixture key used only in unit tests",
+  "assigned_to": "550e8400-e29b-41d4-a716-446655440001"
+}
+```
+- **Validation Rules:**
+  - `status` must be one of `open`, `in_progress`, `resolved`, `false_positive`, `ignored`.
+  - If `status` is `false_positive` or `ignored`, `status_reason` must be non-empty (`422 VALIDATION_ERROR`).
+  - `assigned_to` (if non-null) must belong to `organization_memberships` for `orgId` (`422 VALIDATION_ERROR`).
+  - Emits `status_changed` and/or `assigned` rows into `finding_events`.
+- **Responses:** `200 OK` (updated finding), `403 FORBIDDEN`, `404 NOT_FOUND`, `422 VALIDATION_ERROR`.
+
+### `POST /api/v1/orgs/{orgId}/findings/{findingId}/comments`
+- **Auth / Role:** `member`+
+- **Request:** `{ "comment": "Rotated key in AWS IAM; scheduling cleanup PR." }`
+- **Responses:** `201 Created` (returns created `finding_events` entry with `event_type: "comment_added"`), `403 FORBIDDEN`, `404 NOT_FOUND`, `422 VALIDATION_ERROR`.
+
+### `GET /api/v1/orgs/{orgId}/findings/{findingId}/events`
+- **Auth / Role:** `viewer`+
+- **Query Params:** `page`, `per_page`
+- **Responses:** `200 OK` (chronological list of `finding_events`), `404 NOT_FOUND`.
+
+---
+
+## 8. Security Dashboard Endpoint
+
+### `GET /api/v1/orgs/{orgId}/dashboard/summary`
+- **Auth / Role:** `viewer`+
+- **Query Params:** `project_id` (optional UUID to scope summary to one project; must belong to `orgId`), `days` (optional, default `30`, max `90`).
+- **Responses:** `200 OK`, `404 NOT_FOUND`.
+```json
+{
+  "scope": {
+    "organization_id": "11111111-1111-1111-1111-111111111111",
+    "project_id": null,
+    "days": 30
+  },
+  "open_findings_total": 19,
+  "open_by_severity": {
+    "critical": 2,
+    "high": 5,
+    "medium": 8,
+    "low": 3,
+    "info": 1
+  },
+  "open_by_type": {
+    "dependency": 14,
+    "secret": 5
+  },
+  "recent_scans": [
+    {
+      "id": "44444444-4444-4444-4444-444444444444",
+      "project_id": "33333333-3333-3333-3333-333333333333",
+      "project_name": "Payments API",
+      "status": "completed",
+      "findings_new_count": 2,
+      "findings_resolved_count": 1,
+      "completed_at": "2026-12-07T07:12:00Z"
+    }
+  ],
+  "top_affected_projects": [
+    {
+      "project_id": "33333333-3333-3333-3333-333333333333",
+      "project_name": "Payments API",
+      "critical_count": 2,
+      "high_count": 4,
+      "open_total": 11
+    }
+  ],
+  "advisory_intelligence": {
+    "freshness_status": "fresh",
+    "active_version": 12,
+    "source_mode": "online",
+    "last_synced_at": "2026-12-07T06:00:00Z",
+    "advisory_count": 19220,
+    "stale_after_hours": 48
+  },
+  "trend": [
+    {
+      "date": "2026-12-06",
+      "opened_count": 3,
+      "resolved_count": 1
+    },
+    {
+      "date": "2026-12-07",
+      "opened_count": 2,
+      "resolved_count": 4
+    }
+  ]
+}
+```
+
+---
+
+## 9. API Test & Contract Acceptance Criteria
+
+1. **Auth, JWT Rotation & Concurrent Refresh Contract:** Verify `201`/`200` registration/login sets `HttpOnly` cookie and omits sensitive hashes; verify `kid` keyring rotation (`k1` -> `{k1, k2}` -> `{k2}`); verify `N = 10` concurrent `/refresh` race allows at most `1` winner and revokes `family_id` with `401` on all replays/losers; verify `password/change` and `password-reset/confirm` invalidate refresh tokens; confirm zero unauthenticated reset-request endpoints exist.
+2. **RBAC, Invitations & Tenant/Soft-Delete Isolation Contract:** Verify `viewer` receives `403` on all `POST`/`PATCH`/`DELETE` mutations; verify `member` receives `403` on project/member admin endpoints; verify non-members and soft-deleted orgs/projects receive `404`; verify `GET /invitations` never exposes raw tokens and `DELETE /invitations/{id}` blocks subsequent acceptance (`404`).
+3. **Project Write-Only Token & URL/Branch Validation Contract:** Verify `POST` and `PATCH` with `repository_token` return `has_repository_token: true` and never echo the token string; verify non-HTTPS, non-443, raw IP literals, and invalid git branch refs fail with `422`; verify soft-deleting a project immediately clears stored credentials.
+4. **Scan Lifecycle, `BlobStore` & Readiness Contract:** Verify Git scan returns `202` with `status: "queued"`; verify archive upload `> 50 MB` returns `413`; verify `POST /scans/{id}/cancel` returns `409` on completed scans and `200` on queued/running scans; verify 4th concurrent active scan in an org returns `429`; verify `GET /ready` returns `503` when advisory dataset state is `missing`.
+5. **Findings Triage & Zero-Prefix Redaction Contract:** Verify `PATCH /findings/{id}` with `status: "false_positive"` or `"ignored"` without `status_reason` returns `422 VALIDATION_ERROR`; verify assigning a user outside the org returns `422`; verify `finding_events` records every mutation in chronological order; verify secret findings return strictly zero-prefix `"[REDACTED]"` with zero `>= 6`-char raw secret substrings.
+6. **Dashboard & Freshness Contract:** Verify `GET /dashboard/summary` counts match active (`open` + `in_progress`) findings, respect `?project_id=` filtering, and accurately report `advisory_intelligence` freshness (`fresh`/`stale`/`missing`).
