@@ -163,5 +163,47 @@ func (s *Service) ImportOfflineBundle(ctx context.Context, bundlePath, expectedS
 	return s.repo.ReplaceDataset(ctx, "offline", bundlePath, actualSHA, out, force)
 }
 
-// FetchOnlineManifest pending
-func (s *Service) FetchOnlineManifest(_ context.Context, _ string) (int64, error) { return 0, errors.New("not implemented") }
+// FetchOnlineManifest retrieves and validates an online OSV JSON bundle URL via netguard.
+func (s *Service) FetchOnlineManifest(ctx context.Context, feedURL string) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("osv feed returned HTTP %d", resp.StatusCode)
+	}
+	h := sha256.New()
+	raw, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, 256*1024*1024), h))
+	if err != nil {
+		return 0, err
+	}
+	var bundle OfflineBundle
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		return 0, err
+	}
+	out := make([]dependency.Advisory, 0, len(bundle.Advisories))
+	for _, ba := range bundle.Advisories {
+		sev, src := dependency.MapCVSSSeverity(ba.CVSSScore, ba.SeverityLabel)
+		out = append(out, dependency.Advisory{
+			AdvisoryID:     ba.AdvisoryID,
+			Ecosystem:      ba.Ecosystem,
+			PackageName:    ba.PackageName,
+			Aliases:        ba.Aliases,
+			Severity:       sev,
+			CVSSScore:      ba.CVSSScore,
+			CVSSVector:     ba.CVSSVector,
+			Summary:        ba.Summary,
+			Details:        ba.Details,
+			AffectedRanges: ba.AffectedRanges,
+			FixedVersions:  ba.FixedVersions,
+			AdvisoryURL:    ba.AdvisoryURL,
+			SeveritySource: src,
+		})
+	}
+	return s.repo.ReplaceDataset(ctx, "online", feedURL, hex.EncodeToString(h.Sum(nil)), out, false)
+}
