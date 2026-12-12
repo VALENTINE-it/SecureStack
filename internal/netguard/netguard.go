@@ -214,4 +214,96 @@ func SafeHTTPClient(dialer *PinnedDialer, allowedHosts []string) *http.Client {
 	}
 }
 
-// ConnectProxy pending implementation
+// ConnectProxy is an ephemeral loopback HTTP CONNECT proxy enforcing PinnedDialer and a byte cap
+// for external `git` subprocesses.
+type ConnectProxy struct {
+	listener  net.Listener
+	server    *http.Server
+	dialer    func(ctx context.Context, network, addr string) (net.Conn, error)
+	maxBytes  int64
+	bytesUsed atomic.Int64
+}
+
+// StartConnectProxy launches an in-process CONNECT proxy on 127.0.0.1:<ephemeral>.
+func StartConnectProxy(dialer func(ctx context.Context, network, addr string) (net.Conn, error), maxBytes int64) (*ConnectProxy, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	cp := &ConnectProxy{
+		listener: ln,
+		dialer:   dialer,
+		maxBytes: maxBytes,
+	}
+	cp.server = &http.Server{
+		Handler:           cp,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		_ = cp.server.Serve(ln)
+	}()
+	return cp, nil
+}
+
+func (p *ConnectProxy) URL() string {
+	return "http://" + p.listener.Addr().String()
+}
+
+func (p *ConnectProxy) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return p.server.Shutdown(ctx)
+}
+
+func (p *ConnectProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodConnect {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	upstream, err := p.dialer(r.Context(), "tcp", r.Host)
+	if err != nil {
+		http.Error(w, "blocked by SSRF policy", http.StatusForbidden)
+		return
+	}
+	defer upstream.Close()
+
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+		return
+	}
+	clientConn, _, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer clientConn.Close()
+
+	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := io.Copy(upstream, clientConn)
+		errCh <- err
+	}()
+	go func() {
+		buf := make([]byte, 32*1024)
+		for {
+			n, rerr := upstream.Read(buf)
+			if n > 0 {
+				if p.maxBytes > 0 && p.bytesUsed.Add(int64(n)) > p.maxBytes {
+					errCh <- errors.New("pack byte cap exceeded")
+					return
+				}
+				if _, werr := clientConn.Write(buf[:n]); werr != nil {
+					errCh <- werr
+					return
+				}
+			}
+			if rerr != nil {
+				errCh <- rerr
+				return
+			}
+		}
+	}()
+	<-errCh
+}
