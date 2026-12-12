@@ -1,6 +1,6 @@
 # SecureStack — Security Requirements & Threat Model
 
-**Version:** 1.0 (MVP — Phase 0 Draft)  
+**Version:** 1.1 (MVP — Phase 0.1 Finalized)  
 **Target Stack:** Go 1.22+, React 18 + Vite (TypeScript), PostgreSQL 16, REST (`/api/v1`), Docker
 
 ---
@@ -171,5 +171,71 @@ Go is a garbage-collected language with immutable `string` values and runtime-ma
 ## 6. Threat Model — Risks & Mitigations
 
 | # | Threat / Risk | Attack Vector | Mitigation Controls |
+| :-: | :--- | :--- | :--- |
+| 1 | **Cross-Tenant Data Leak (IDOR / SQL Bug)** | Manipulating `orgId`, `projectId`, or `findingId` in API calls; missing `WHERE` clause or pooled `pgxpool` session state. | Auth + membership middleware returning `404` (including soft-deleted tenants); PostgreSQL RLS (`NOBYPASSRLS`) via transaction-local `WithTenantTx` (`set_config(..., true)`); composite FKs `(organization_id, id)`. |
+| 2 | **Git Remote Code Execution (RCE) & Submodule/Config Escape** | Malicious repo containing `.git/hooks/*`, `.gitmodules` local/ext URLs, symlinks, `core.fsmonitor`, or malicious system/global gitconfig. | Clean allowlisted `cmd.Env`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, isolated `0700` `HOME`, `GIT_ALLOW_PROTOCOL=https`; explicit `-c` flags (`protocol.allow=never`, `protocol.https.allow=always`, `protocol.file.allow=never`, `protocol.ext.allow=never`, `core.hooksPath=/dev/null`, `core.symlinks=false`, `core.fsmonitor=false`, `core.sshCommand=/bin/false`, `credential.helper=`, `filter.lfs.*=`, `submodule.recurse=false`, `transfer.fsckObjects=true`, `fetch.fsckObjects=true`); validated branch ref + `--`; `Setpgid: true` kill; immediate `.git/` removal pre-scan; non-root read-only container. |
+| 3 | **SSRF, DNS Rebinding & Redirect Chains via `repository_url`** | User configures `http://169.254.169.254/...`, octal/decimal/IPv6-mapped IP literals, DNS rebinding TOCTOU between validation and `git`/`libcurl` connect, or 30x redirect to internal service. | Allow `https://` port `443` non-IP-literal hostnames only; route `git` HTTPS via in-process Go `CONNECT` proxy (`127.0.0.1`) that resolves DNS once, unmaps `::ffff:0:0/96`, checks full IPv4/IPv6 private/reserved/CGNAT/NAT64/link-local/ULA/multicast deny-lists, and dials the **exact validated IP literal**; disable Git redirects (`-c http.followRedirects=false`); Go HTTP clients enforce `CheckRedirect` (`<= 3` hops, `https://`, allowlisted host, auth strip, pinned-IP dialer per hop). |
+| 4 | **Archive Bomb / Zip-Slip / Symlink Escape** | Uploading a `10 MB` zip expanding to `10 GB`, entries with `../../etc/cron.d`, or symlinks to `/etc/shadow`. | Enforce `50 MB` upload cap (`BlobStore` streaming), `250 MB` cumulative decompressed byte cap, `10,000` entry limit, depth `<= 32`, canonical path prefix check, and hard rejection of symlinks/hardlinks/special files. |
+| 5 | **Raw Secret Exposure in DB, Logs, RAM, or UI** | Secrets scanner logs match, exposes 4-char prefix, or leaks raw secret in `findings`, `scans.error_message`, or core dump. | Zero-prefix `[REDACTED]` replacement + HMAC-SHA256 fingerprinting; zero raw secret fields in schema; `[]byte` + `clear()` best-effort clearing; `tmpfs` workspaces, `ulimit -c 0`, `GOTRACEBACK=none`, disabled swap; automated substring leak assertions. |
+| 6 | **Worker DoS & ReDoS** | Malicious source file triggers catastrophic regex backtracking or OOMs worker. | Go RE2 (`regexp`) guarantees linear `O(n)` matching; skip files `> 1 MiB` and binary files; per-scanner `2m` and per-scan `5m` timeouts; max `3` active scans per org. |
+| 7 | **Stored XSS in Findings UI** | Malicious repo filename, package summary, or finding comment contains `<script>` or `javascript:` URL. | React JSX auto-escaping; strict CSP (`script-src 'self'`); validate external reference URLs (`https://` / `http://` only); no `dangerouslySetInnerHTML`. |
+| 8 | **CSRF on Session Refresh/Logout** | Malicious third-party site triggers `POST /api/v1/auth/refresh` or `/logout` using `HttpOnly` cookie. | `SameSite=Strict` cookie + `Path=/api/v1/auth` + strict `Origin`/`Referer` header verification on cookie endpoints. |
+| 9 | **Auth Brute Force, JWT Key Compromise & Refresh Races** | Credential stuffing on `/login`, concurrent refresh replay race, or stale JWT key exposure. | Per-IP rate limits; Argon2id hashing; JWT `kid` keyring rotation; atomic single-consumer refresh `UPDATE` revoking entire `family_id` on concurrent/replay detection. |
+| 10 | **In-Org Privilege Escalation** | `member` calls admin route or `admin` promotes self to `owner` / removes last `owner`. | Route-level RBAC middleware; role hierarchy check blocking `admin` -> `owner` modifications; transactional last-owner lock. |
+| 11 | **Git PAT Leakage** | Decrypted PAT exposed in `ps`, git error output, returned via `GET /projects`, or retained after project deletion. | Write-only PAT API; AES-256-GCM with tenant AAD; ephemeral `GIT_ASKPASS` inside `0700` dir; stderr token scrubbing; immediate PAT purge on soft delete (`chk_project_deleted_no_credential`). |
+| 12 | **Advisory Feed Tampering, Stale Data, or Partial Sync** | Corrupting online/offline OSV feeds, race conditions during replacement, or scanning against empty/broken dataset. | Online HTTPS TLS verification + pinned-IP dialer; offline SHA-256 bundle manifest verification; atomic generation-keyed `dataset_version` swap with non-zero ecosystem/regression gates; `securestack_advisory_sync` role separation; `/api/v1/ready` `503` & fail-closed dependency scans when `missing`. |
+| 13 | **`SECURITY DEFINER` Privilege Escalation** | Search-path hijacking, unbounded parameters, or `securestack_api` abusing worker queue functions. | Owned by `NOLOGIN` `securestack_queue_definer` (`NOBYPASSRLS`); `SET search_path = pg_catalog, pg_temp`; schema-qualified `public.*` refs; `REVOKE ALL FROM PUBLIC`; `EXECUTE` granted solely to `securestack_worker`; bounded inputs; zero dynamic SQL. |
+| 14 | **Non-SMTP Token Abuse & Cross-Tenant Password Reset** | Brute-forcing invite/reset tokens, replaying revoked links, or an org admin resetting a multi-org user's password. | `32-byte` CSPRNG tokens stored solely as `SHA-256`; strict expiry (`7d` invite / `1h` reset), single-use, and revocable; org admins barred from password resets (operator `cmd/admin` CLI only); email-match check on invite accept. |
+| 15 | **Worker & `pgxpool` Cross-Tenant Bleed** | Pooled DB connection retains prior `app.current_org_id`, or `git` child process inherits server env secrets. | Transaction-local `set_config(..., true)` inside `WithTenantTx`; explicit allowlisted `cmd.Env` on child processes; per-scan `0700` `tmpfs` directories; tenant-scoped `BlobStore` keys & HMAC/AAD inputs. |
 
-<!-- Phase 0.1 acceptance and edge-case sections pending final sign-off -->
+---
+
+## 7. HTTP Security Headers, Logging Hygiene & Container Hardening
+
+### 7.1 Mandatory HTTP Response Headers (Applied by Proxy / API)
+- `Strict-Transport-Security: max-age=31536000; includeSubDomains` (when served over HTTPS)
+- `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- `Referrer-Policy: strict-origin-when-cross-origin`
+- `Cache-Control: no-store` on `/api/v1/auth/*` and sensitive `/api/v1/orgs/*` JSON responses.
+
+### 7.2 Structured Logging Hygiene
+- JSON logs include `timestamp`, `level`, `request_id`, `method`, `path`, `status`, `duration_ms`, `user_id` (if authenticated), `organization_id`, `scan_id`.
+- **Prohibited in Logs:** Passwords, `Authorization` headers, `Cookie` headers, refresh tokens, invite/reset raw tokens, JWTs, decrypted PATs, raw secret matches, and full request bodies on auth/project endpoints.
+
+### 7.3 Docker Container Hardening
+- Run `api` and `worker` as non-root UID `65532` with `cap_drop: ["ALL"]` and `no-new-privileges: true`.
+- Mount root filesystem read-only (`read_only: true`); mount `/tmp/scans` as `tmpfs` with `noexec,nosuid,nodev` and explicit size cap (`512m`–`1g`); mount persistent `blob_data` at `/var/lib/securestack/blobs` (`0700`).
+- Disable core dumps (`ulimit -c 0`), set `GOTRACEBACK=none`, disable host swap, and restrict `postgres` to internal Docker network only (no host port exposure in production compose).
+
+### 7.4 Soft Deletion & Retention Security Controls
+- Soft-deleting an organization or project immediately clears encrypted Git PATs (`NULL`), revokes pending invitations (org delete), cancels active scans, removes staged blobs, and returns `404` on all API routes.
+- Background retention enforces bounded lifetimes (`30d` soft-deleted orgs/projects, `30d` expired/revoked tokens, `24h` orphan blobs, `180d` historical scans preserving findings via `ON DELETE SET NULL (col)`, `365d` append-only `audit_logs`).
+
+---
+
+## 8. Security Verification & Acceptance Tests
+
+1. **Cross-Tenant API & Background-Worker Isolation Suite:**
+   - Dual-tenant + multi-org RBAC matrix proves User A (Org A) receives `404` on Org B's projects, scans, findings, invitations, and comments (and on soft-deleted Org A/Project A resources); mixed-ID parameter tampering fails closed.
+   - Direct PostgreSQL tests under `securestack_api` and `securestack_worker` prove RLS blocks reads/writes without matching `app.current_org_id`, and `pgxpool` `MaxConns=1` sequential/concurrent `WithTenantTx` calls never bleed context across transactions.
+   - Worker tests verify `claim_next_scan` / `fail_exhausted_scans` reject out-of-bounds parameters, cannot be executed by `securestack_api`, skip soft-deleted orgs/projects, isolate HMAC fingerprints and AES-GCM AAD per tenant, prevent cross-tenant auto-resolution, and scrub child `git` `cmd.Env`.
+2. **Adversarial Secret-Detection & Zero-Raw-Secret Suite:**
+   - Assert zero-prefix `[REDACTED]` output (`redacted_preview == "[REDACTED]"`), multi-secret same-line redaction, overlapping/adjacent rule spans, `200`-char truncation strictly post-redaction, UTF-8/CRLF/JSON/URL edge cases, and `1 MiB` single-line ReDoS latency/memory bounds.
+   - Run secrets scanner against synthetic credential fixtures (AWS, GitHub, Stripe, RSA/OPENSSH PEM, DB URIs), then assert no `>= 6`-character raw secret substring exists anywhere in PostgreSQL tables (`findings`, `finding_events`, `scans`), captured worker/API logs, or HTTP API responses.
+3. **False-Positive Verification Suite:**
+   - Run secrets scanner against a curated benign corpus (placeholders, `os.Getenv` expressions, UUIDs, SHA-256/git/`go.sum`/npm SRI integrity hashes, data URIs, benign high-entropy non-credentials) asserting `0` false positives on mandatory exclusion classes and `< 2%` overall FP rate.
+   - Run dependency scanner against patched/fixed SemVer (Go/npm), PEP 440 (PyPI), Go pseudo-version, and cross-ecosystem package fixtures asserting zero false positives, plus `false_positive` suppression persistence across rescans.
+4. **Hostile Input, SSRF, DNS Rebinding & Git Isolation Suite:**
+   - Reject Zip-Slip (`../`), symlink/hardlink archive entries, `> 250 MB` zip bombs, `> 10,000` files, and depth `> 32`.
+   - Verify `netguard` + in-process `CONNECT` proxy reject non-HTTPS, non-443 ports, decimal/octal/hex/IPv6-mapped IP literals, loopback/RFC1918/link-local/CGNAT/NAT64/ULA destinations, DNS rebinding (TOCTOU TTL-0 flip from public IP to `127.0.0.1`), and Git HTTP redirects (`http.followRedirects=false`).
+   - Verify malicious `.gitmodules`, `.git/hooks/*`, `core.symlinks`, `core.fsmonitor`, and branch-flag injection (`-u...`, `..`) fail safely and `.git/` is deleted prior to scanning.
+5. **JWT Rotation & Concurrent Refresh Race Suite:**
+   - Verify `kid` keyring rotation (`k1` -> `{k1, k2}` active `k2` -> `{k2}` rejecting `k1`), rejection of `alg: none`/unknown `kid`/tampered/expired/wrong `iss`/`aud` JWTs, and an `N = 10` concurrent refresh race proving `<= 1` winner, family revocation (`revoked_at` across all tokens in `family_id`), `audit_logs` alert, and `401` on all replays/losers.
+6. **Non-SMTP Token Lifecycle & Soft-Delete/Retention Suite:**
+   - Verify `SHA-256`-only storage, expiry, single-use, and revocation for both `organization_invitations` and `password_reset_tokens`; verify org admins cannot mint/trigger password resets; verify `password-reset/confirm` revokes all active `refresh_tokens`; verify soft-deleting a project/org clears `encrypted_credential` synchronously and `180d` scan pruning preserves active `findings`.
+7. **OSV Online/Offline & Atomic Replacement Suite:**
+   - Verify `online` sync and `offline` bundle import (with SHA-256 mismatch rejection), sanity-gate abort preserving `active_version`, zero-lock atomic pointer swap, `15m` old-generation cleanup, and `fresh`/`stale`/`missing` (`503` readiness + fail-closed dependency scan).
+8. **`LocalBlobStore` Security Suite:**
+   - Verify opaque tenant-scoped keys, canonical path traversal rejection, symlink rejection, streaming `maxBytes` enforcement, SHA-256 mismatch failure on `Open`, immediate post-extraction delete, and `24h` orphan reaper.
