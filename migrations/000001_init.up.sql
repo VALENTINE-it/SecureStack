@@ -171,4 +171,174 @@ CREATE TABLE vulnerability_advisories (
 CREATE INDEX idx_advisories_version_lookup ON vulnerability_advisories (dataset_version, ecosystem, package_name);
 CREATE INDEX idx_advisories_aliases ON vulnerability_advisories USING GIN (aliases);
 
--- Remaining tenant tables deferred to schema extension
+-- 10. projects
+CREATE TABLE projects (
+    id                          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id             UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name                        TEXT NOT NULL,
+    slug                        TEXT NOT NULL,
+    source_type                 TEXT NOT NULL CHECK (source_type IN ('git_url', 'archive_upload')),
+    repository_url              TEXT,
+    default_branch              TEXT NOT NULL DEFAULT 'main',
+    encrypted_credential        BYTEA,
+    credential_nonce            BYTEA,
+    credential_key_version      INTEGER,
+    created_by                  UUID REFERENCES users(id) ON DELETE SET NULL,
+    deleted_at                  TIMESTAMPTZ,
+    created_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (organization_id, id),
+    CONSTRAINT chk_project_slug_format CHECK (slug ~ '^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$'),
+    CONSTRAINT chk_project_source_fields CHECK (
+        (source_type = 'git_url' AND repository_url IS NOT NULL)
+        OR (source_type = 'archive_upload' AND repository_url IS NULL AND encrypted_credential IS NULL)
+    ),
+    CONSTRAINT chk_project_credential_tuple CHECK (
+        (encrypted_credential IS NULL AND credential_nonce IS NULL AND credential_key_version IS NULL)
+        OR (encrypted_credential IS NOT NULL AND credential_nonce IS NOT NULL AND credential_key_version IS NOT NULL)
+    ),
+    CONSTRAINT chk_project_deleted_no_credential CHECK (
+        deleted_at IS NULL OR encrypted_credential IS NULL
+    )
+);
+
+CREATE UNIQUE INDEX uq_projects_org_slug ON projects (organization_id, LOWER(slug)) WHERE deleted_at IS NULL;
+CREATE INDEX idx_projects_org_created ON projects (organization_id, created_at DESC) WHERE deleted_at IS NULL;
+CREATE INDEX idx_projects_deleted_at ON projects (deleted_at) WHERE deleted_at IS NOT NULL;
+
+-- 11. scans
+CREATE TABLE scans (
+    id                          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id             UUID NOT NULL,
+    project_id                  UUID NOT NULL,
+    triggered_by                UUID REFERENCES users(id) ON DELETE SET NULL,
+    trigger_type                TEXT NOT NULL CHECK (trigger_type IN ('manual', 'archive_upload')),
+    status                      TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'canceled')),
+    branch                      TEXT,
+    commit_sha                  TEXT,
+    advisory_dataset_version    BIGINT,
+    archive_storage_key         TEXT,
+    archive_sha256              TEXT,
+    archive_size_bytes          BIGINT,
+    attempt_count               INTEGER NOT NULL DEFAULT 0,
+    max_attempts                INTEGER NOT NULL DEFAULT 3,
+    next_run_at                 TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    worker_id                   TEXT,
+    lease_expires_at            TIMESTAMPTZ,
+    cancel_requested_at         TIMESTAMPTZ,
+    error_code                  TEXT,
+    error_message               TEXT,
+    findings_total_count        INTEGER NOT NULL DEFAULT 0,
+    findings_new_count          INTEGER NOT NULL DEFAULT 0,
+    findings_resolved_count     INTEGER NOT NULL DEFAULT 0,
+    created_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    started_at                  TIMESTAMPTZ,
+    completed_at                TIMESTAMPTZ,
+    UNIQUE (organization_id, id),
+    FOREIGN KEY (organization_id, project_id) REFERENCES projects(organization_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_scans_queue ON scans (next_run_at, created_at) WHERE status = 'queued';
+CREATE INDEX idx_scans_running_lease ON scans (lease_expires_at) WHERE status = 'running';
+CREATE INDEX idx_scans_org_active ON scans (organization_id, status) WHERE status IN ('queued', 'running');
+CREATE INDEX idx_scans_org_created ON scans (organization_id, created_at DESC);
+CREATE INDEX idx_scans_project_created ON scans (organization_id, project_id, created_at DESC);
+CREATE INDEX idx_scans_completed_retention ON scans (completed_at) WHERE status IN ('completed', 'failed', 'canceled');
+
+-- 12. findings
+CREATE TABLE findings (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id     UUID NOT NULL,
+    project_id          UUID NOT NULL,
+    first_seen_scan_id  UUID,
+    last_seen_scan_id   UUID,
+    fingerprint         TEXT NOT NULL,
+    finding_type        TEXT NOT NULL CHECK (finding_type IN ('dependency', 'secret')),
+    severity            TEXT NOT NULL CHECK (severity IN ('critical', 'high', 'medium', 'low', 'info')),
+    status              TEXT NOT NULL CHECK (status IN ('open', 'in_progress', 'resolved', 'false_positive', 'ignored')),
+    status_reason       TEXT,
+    rule_id             TEXT NOT NULL,
+    title               TEXT NOT NULL,
+    description         TEXT NOT NULL,
+    file_path           TEXT NOT NULL,
+    line_start          INTEGER,
+    line_end            INTEGER,
+    metadata            JSONB NOT NULL DEFAULT '{}'::jsonb,
+    assigned_to         UUID REFERENCES users(id) ON DELETE SET NULL,
+    first_seen_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    resolved_at         TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (organization_id, id),
+    UNIQUE (organization_id, project_id, fingerprint),
+    FOREIGN KEY (organization_id, project_id) REFERENCES projects(organization_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (organization_id, first_seen_scan_id) REFERENCES scans(organization_id, id) ON DELETE SET NULL (first_seen_scan_id),
+    FOREIGN KEY (organization_id, last_seen_scan_id) REFERENCES scans(organization_id, id) ON DELETE SET NULL (last_seen_scan_id),
+    CONSTRAINT chk_finding_suppression_reason CHECK (
+        status NOT IN ('false_positive', 'ignored') OR (status_reason IS NOT NULL AND LENGTH(TRIM(status_reason)) > 0)
+    )
+);
+
+CREATE INDEX idx_findings_org_open
+    ON findings (organization_id, severity, finding_type, project_id)
+    WHERE status IN ('open', 'in_progress');
+CREATE INDEX idx_findings_org_list ON findings (organization_id, status, severity, last_seen_at DESC);
+CREATE INDEX idx_findings_assigned ON findings (organization_id, assigned_to) WHERE assigned_to IS NOT NULL;
+CREATE INDEX idx_findings_resolved_trend ON findings (organization_id, resolved_at) WHERE resolved_at IS NOT NULL;
+CREATE INDEX idx_findings_first_seen_trend ON findings (organization_id, first_seen_at);
+
+-- 13. scan_findings
+CREATE TABLE scan_findings (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL,
+    scan_id         UUID NOT NULL,
+    finding_id      UUID NOT NULL,
+    disposition     TEXT NOT NULL CHECK (disposition IN ('new', 'existing', 'reopened')),
+    line_start      INTEGER,
+    line_end        INTEGER,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (organization_id, scan_id, finding_id),
+    FOREIGN KEY (organization_id, scan_id) REFERENCES scans(organization_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (organization_id, finding_id) REFERENCES findings(organization_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_scan_findings_scan_id ON scan_findings (organization_id, scan_id);
+CREATE INDEX idx_scan_findings_finding_id ON scan_findings (organization_id, finding_id);
+
+-- 14. finding_events
+CREATE TABLE finding_events (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL,
+    finding_id      UUID NOT NULL,
+    actor_user_id   UUID REFERENCES users(id) ON DELETE SET NULL,
+    scan_id         UUID,
+    event_type      TEXT NOT NULL CHECK (
+        event_type IN ('created', 'reopened', 'auto_resolved', 'status_changed', 'assigned', 'comment_added')
+    ),
+    payload         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (organization_id, finding_id) REFERENCES findings(organization_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (organization_id, scan_id) REFERENCES scans(organization_id, id) ON DELETE SET NULL (scan_id)
+);
+
+CREATE INDEX idx_finding_events_finding ON finding_events (organization_id, finding_id, created_at ASC);
+
+-- 15. audit_logs
+CREATE TABLE audit_logs (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID REFERENCES organizations(id) ON DELETE SET NULL,
+    actor_user_id   UUID REFERENCES users(id) ON DELETE SET NULL,
+    action          TEXT NOT NULL,
+    resource_type   TEXT NOT NULL,
+    resource_id     UUID,
+    ip_address      INET,
+    user_agent      TEXT,
+    metadata        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_audit_logs_org_created ON audit_logs (organization_id, created_at DESC)
+    WHERE organization_id IS NOT NULL;
+CREATE INDEX idx_audit_logs_actor ON audit_logs (actor_user_id, created_at DESC);
+CREATE INDEX idx_audit_logs_created_at ON audit_logs (created_at);
