@@ -75,6 +75,44 @@ func (s *Server) Handler() http.Handler {
 	// Invitations accept (Authenticated)
 	mux.Handle("POST /api/v1/invitations/{token}/accept", s.requireAuth(s.limit("invite_accept", 10, time.Minute, http.HandlerFunc(s.handleAcceptInvitation))))
 
+	// Organizations
+	mux.Handle("POST /api/v1/orgs", s.requireAuth(http.HandlerFunc(s.handleCreateOrg)))
+	mux.Handle("GET /api/v1/orgs", s.requireAuth(http.HandlerFunc(s.handleListOrgs)))
+	mux.Handle("GET /api/v1/orgs/{orgId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleGetOrg)))
+	mux.Handle("PATCH /api/v1/orgs/{orgId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleUpdateOrg)))
+	mux.Handle("DELETE /api/v1/orgs/{orgId}", s.requireOrgRole(tenant.RoleOwner)(http.HandlerFunc(s.handleDeleteOrg)))
+
+	// Members & Invitations
+	mux.Handle("GET /api/v1/orgs/{orgId}/members", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListMembers)))
+	mux.Handle("PATCH /api/v1/orgs/{orgId}/members/{userId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleUpdateMemberRole)))
+	mux.Handle("DELETE /api/v1/orgs/{orgId}/members/{userId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleRemoveMember)))
+	mux.Handle("POST /api/v1/orgs/{orgId}/invitations", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleCreateInvitation)))
+	mux.Handle("GET /api/v1/orgs/{orgId}/invitations", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleListInvitations)))
+	mux.Handle("DELETE /api/v1/orgs/{orgId}/invitations/{invitationId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleRevokeInvitation)))
+
+	// Projects
+	mux.Handle("POST /api/v1/orgs/{orgId}/projects", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleCreateProject)))
+	mux.Handle("GET /api/v1/orgs/{orgId}/projects", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListProjects)))
+	mux.Handle("GET /api/v1/orgs/{orgId}/projects/{projectId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleGetProject)))
+	mux.Handle("PATCH /api/v1/orgs/{orgId}/projects/{projectId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleUpdateProject)))
+	mux.Handle("DELETE /api/v1/orgs/{orgId}/projects/{projectId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleDeleteProject)))
+
+	// Scans
+	mux.Handle("POST /api/v1/orgs/{orgId}/projects/{projectId}/scans", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember)(s.limit("scan_trigger", 20, time.Minute, http.HandlerFunc(s.handleCreateGitScan))))
+	mux.Handle("POST /api/v1/orgs/{orgId}/projects/{projectId}/scans/upload", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember)(s.limit("scan_trigger", 20, time.Minute, http.HandlerFunc(s.handleUploadArchiveScan))))
+	mux.Handle("GET /api/v1/orgs/{orgId}/scans", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListScans)))
+	mux.Handle("GET /api/v1/orgs/{orgId}/scans/{scanId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleGetScan)))
+	mux.Handle("POST /api/v1/orgs/{orgId}/scans/{scanId}/cancel", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember)(http.HandlerFunc(s.handleCancelScan)))
+	mux.Handle("GET /api/v1/orgs/{orgId}/scans/{scanId}/findings", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListScanFindings)))
+
+	// Findings & Dashboard
+	mux.Handle("GET /api/v1/orgs/{orgId}/findings", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListFindings)))
+	mux.Handle("GET /api/v1/orgs/{orgId}/findings/{findingId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleGetFinding)))
+	mux.Handle("PATCH /api/v1/orgs/{orgId}/findings/{findingId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember)(http.HandlerFunc(s.handleUpdateFinding)))
+	mux.Handle("POST /api/v1/orgs/{orgId}/findings/{findingId}/comments", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember)(http.HandlerFunc(s.handleAddFindingComment)))
+	mux.Handle("GET /api/v1/orgs/{orgId}/findings/{findingId}/events", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListFindingEvents)))
+	mux.Handle("GET /api/v1/orgs/{orgId}/dashboard/summary", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleDashboardSummary)))
+
 	return s.securityHeaders(s.requestLog(mux))
 }
 
