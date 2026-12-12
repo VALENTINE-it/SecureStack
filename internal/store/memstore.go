@@ -713,7 +713,11 @@ func (m *MemStore) CreateProject(_ context.Context, p Project) (Project, error) 
 		}
 	}
 	now := time.Now().UTC()
-	p.ID = uuid.New()
+	if p.ID == uuid.Nil {
+		p.ID = uuid.New()
+	} else if _, exists := m.projects[p.ID]; exists {
+		return Project{}, ErrConflict
+	}
 	if len(p.EncryptedCredential) > 0 {
 		p.EncryptedCredential = append([]byte(nil), p.EncryptedCredential...)
 	}
