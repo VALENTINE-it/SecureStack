@@ -82,6 +82,10 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		mapStoreError(w, r, err)
 		return
 	}
+	if created.ID != proj.ID {
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Project ID persistence mismatch")
+		return
+	}
 	writeJSON(w, http.StatusCreated, created)
 }
 
