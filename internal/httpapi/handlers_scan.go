@@ -59,7 +59,68 @@ func (s *Server) handleCreateGitScan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, sc)
 }
 
-func (s *Server) handleUploadArchiveScan(w http.ResponseWriter, r *http.Request) { writeError(w, r, http.StatusNotImplemented, "NOT_IMPLEMENTED", "upload pending") }
+func (s *Server) handleUploadArchiveScan(w http.ResponseWriter, r *http.Request) {
+	projID, ok := parseUUIDPath(r, "projectId")
+	if !ok {
+		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "Project not found")
+		return
+	}
+	tCtx := getTenantCtx(r.Context())
+	proj, err := s.store.GetProject(r.Context(), tCtx.OrganizationID, projID)
+	if err != nil {
+		mapStoreError(w, r, err)
+		return
+	}
+	if proj.SourceType != "archive_upload" {
+		writeError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Project source_type must be archive_upload")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, scanner.MaxArchiveCompressedBytes+1024*1024)
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Archive upload exceeds 50 MB limit")
+			return
+		}
+		writeError(w, r, http.StatusBadRequest, "BAD_REQUEST", "Invalid multipart upload")
+		return
+	}
+	file, _, err := r.FormFile("archive")
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "BAD_REQUEST", "Missing archive file field")
+		return
+	}
+	defer file.Close()
+
+	scanID := uuid.New()
+	blobObj, err := s.blobs.Put(r.Context(), tCtx.OrganizationID, scanID, file, scanner.MaxArchiveCompressedBytes)
+	if err != nil {
+		if errors.Is(err, storage.ErrBlobTooLarge) {
+			writeError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Archive upload exceeds 50 MB limit")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to store archive")
+		return
+	}
+
+	sc, err := s.store.CreateScan(r.Context(), store.Scan{
+		ID:                scanID,
+		OrganizationID:    tCtx.OrganizationID,
+		ProjectID:         projID,
+		TriggeredBy:       &tCtx.UserID,
+		TriggerType:       "archive_upload",
+		ArchiveStorageKey: &blobObj.Key,
+		ArchiveSHA256:     &blobObj.SHA256Hex,
+		ArchiveSizeBytes:  &blobObj.SizeBytes,
+	}, s.maxOrgActive)
+	if err != nil {
+		_ = s.blobs.Delete(r.Context(), blobObj.Key)
+		mapStoreError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, sc)
+}
 
 func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request) {
 	page, perPage := parsePagination(r)
