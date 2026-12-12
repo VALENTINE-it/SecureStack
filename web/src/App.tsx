@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { OrgRouteSync, RequireAuth } from './auth/RouteGuard';
+import { PinwheelLoader } from './components/PinwheelLoader';
 import { AcceptInvitePage } from './pages/AcceptInvitePage';
 import { FindingDetailPage } from './pages/FindingDetailPage';
 import { FindingsPage } from './pages/FindingsPage';
@@ -18,8 +19,8 @@ function RootRedirect() {
   const { loading, authenticated, activeOrg } = useAuth();
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f7f7f5] text-sm text-[#86878d]">
-        Loading SecureStack…
+      <div className="flex min-h-screen items-center justify-center bg-[#f7f7f5]">
+        <PinwheelLoader label="Loading SecureStack…" />
       </div>
     );
   }
