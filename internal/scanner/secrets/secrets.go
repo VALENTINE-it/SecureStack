@@ -46,7 +46,7 @@ var builtInRules = []ruleDef{
 		Description: "PEM-encoded private key material detected in source tree.",
 		Severity:    scanner.SeverityCritical,
 		Pattern:     regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`),
-		
+		FastHint:    func(b []byte) bool { return bytes.Contains(b, []byte("PRIVATE KEY-----")) },
 		IsPEM:       true,
 	},
 	{
@@ -55,7 +55,7 @@ var builtInRules = []ruleDef{
 		Description: "AWS IAM Access Key ID detected in source code.",
 		Severity:    scanner.SeverityCritical,
 		Pattern:     regexp.MustCompile(`\b((?:AKIA|ASIA)[0-9A-Z]{16})\b`),
-		
+		FastHint:    func(b []byte) bool { return bytes.Contains(b, []byte("AKIA")) || bytes.Contains(b, []byte("ASIA")) },
 		MatchGroup:  1,
 	},
 	{
@@ -64,7 +64,7 @@ var builtInRules = []ruleDef{
 		Description: "GitHub token detected in source code.",
 		Severity:    scanner.SeverityHigh,
 		Pattern:     regexp.MustCompile(`\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`),
-		
+		FastHint:    func(b []byte) bool { return bytes.Contains(b, []byte("gh")) || bytes.Contains(b, []byte("github_pat_")) },
 		MatchGroup:  1,
 	},
 	{
@@ -73,7 +73,7 @@ var builtInRules = []ruleDef{
 		Description: "GitLab token detected in source code.",
 		Severity:    scanner.SeverityHigh,
 		Pattern:     regexp.MustCompile(`\b(glpat-[A-Za-z0-9_-]{20,})\b`),
-		
+		FastHint:    func(b []byte) bool { return bytes.Contains(b, []byte("glpat-")) },
 		MatchGroup:  1,
 	},
 	{
@@ -82,7 +82,7 @@ var builtInRules = []ruleDef{
 		Description: "Production Stripe secret API key detected.",
 		Severity:    scanner.SeverityCritical,
 		Pattern:     regexp.MustCompile(`\b(sk_live_[A-Za-z0-9]{16,}|rk_live_[A-Za-z0-9]{16,})\b`),
-		
+		FastHint:    func(b []byte) bool { return bytes.Contains(b, []byte("sk_live_")) || bytes.Contains(b, []byte("rk_live_")) },
 		MatchGroup:  1,
 	},
 	{
@@ -91,7 +91,7 @@ var builtInRules = []ruleDef{
 		Description: "Sandbox Stripe secret API key detected.",
 		Severity:    scanner.SeverityMedium,
 		Pattern:     regexp.MustCompile(`\b(sk_test_[A-Za-z0-9]{16,})\b`),
-		
+		FastHint:    func(b []byte) bool { return bytes.Contains(b, []byte("sk_test_")) },
 		MatchGroup:  1,
 	},
 	{
@@ -100,7 +100,7 @@ var builtInRules = []ruleDef{
 		Description: "Slack bot/user/app token detected.",
 		Severity:    scanner.SeverityHigh,
 		Pattern:     regexp.MustCompile(`\b(xox[baprs]-[0-9A-Za-z-]{10,})\b`),
-		
+		FastHint:    func(b []byte) bool { return bytes.Contains(b, []byte("xox")) },
 		MatchGroup:  1,
 	},
 	{
@@ -109,7 +109,7 @@ var builtInRules = []ruleDef{
 		Description: "Database URI containing embedded authentication credentials.",
 		Severity:    scanner.SeverityHigh,
 		Pattern:     regexp.MustCompile(`(?i)\b((?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis)://[^:\s/]+:[^@\s]{4,}@[^\s"'` + "`" + `]+)`),
-		
+		FastHint:    func(b []byte) bool { return bytes.Contains(b, []byte("://")) && bytes.Contains(b, []byte("@")) },
 		MatchGroup:  1,
 	},
 	{
@@ -118,7 +118,7 @@ var builtInRules = []ruleDef{
 		Description:    "High-entropy literal assigned to a sensitive credential identifier.",
 		Severity:       scanner.SeverityMedium,
 		Pattern:        regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|bearer)\b\s*[:=]\s*["']([A-Za-z0-9+/=_-]{16,})["']`),
-		
+		FastHint:       func(b []byte) bool { return bytes.IndexByte(b, '=') != -1 || bytes.IndexByte(b, ':') != -1 },
 		MatchGroup:     1,
 		RequireEntropy: true,
 		MinEntropy:     3.5,
