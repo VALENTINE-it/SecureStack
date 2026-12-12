@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { OrgRouteSync, RequireAuth } from './auth/RouteGuard';
 import { PinwheelLoader } from './components/PinwheelLoader';
+import { ThemeProvider } from './theme/ThemeContext';
 import { AcceptInvitePage } from './pages/AcceptInvitePage';
 import { FindingDetailPage } from './pages/FindingDetailPage';
 import { FindingsPage } from './pages/FindingsPage';
@@ -68,10 +69,12 @@ export function AppRoutes() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <AppRoutes />
-      </AuthProvider>
-    </BrowserRouter>
+    <ThemeProvider>
+      <BrowserRouter>
+        <AuthProvider>
+          <AppRoutes />
+        </AuthProvider>
+      </BrowserRouter>
+    </ThemeProvider>
   );
 }
