@@ -196,3 +196,91 @@ func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) handleCreateInvitation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email string      `json:"email"`
+		Role  tenant.Role `json:"role"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "BAD_REQUEST", "Invalid JSON body")
+		return
+	}
+	req.Email = strings.TrimSpace(req.Email)
+	if req.Email == "" || !strings.Contains(req.Email, "@") || !tenant.ValidRole(req.Role) {
+		writeError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Valid email and role are required")
+		return
+	}
+	tCtx := getTenantCtx(r.Context())
+	if req.Role == tenant.RoleOwner && tCtx.Role != tenant.RoleOwner {
+		writeError(w, r, http.StatusForbidden, "FORBIDDEN", "Only an owner can invite an owner")
+		return
+	}
+	rawToken, tokenHash, err := auth.GenerateOpaqueToken("ss_inv_")
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Token generation failed")
+		return
+	}
+	inv, err := s.store.CreateInvitation(r.Context(), tCtx.OrganizationID, tCtx.UserID, req.Email, req.Role, tokenHash, time.Now().UTC().Add(7*24*time.Hour))
+	if err != nil {
+		mapStoreError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":              inv.ID,
+		"organization_id": inv.OrganizationID,
+		"email":           inv.Email,
+		"role":            inv.Role,
+		"invite_token":    rawToken,
+		"expires_at":      inv.ExpiresAt,
+		"created_at":      inv.CreatedAt,
+	})
+}
+
+func (s *Server) handleListInvitations(w http.ResponseWriter, r *http.Request) {
+	page, perPage := parsePagination(r)
+	tCtx := getTenantCtx(r.Context())
+	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	items, total, err := s.store.ListInvitations(r.Context(), tCtx.OrganizationID, statusFilter, page, perPage)
+	if err != nil {
+		mapStoreError(w, r, err)
+		return
+	}
+	writePaginated(w, items, page, perPage, total)
+}
+
+func (s *Server) handleRevokeInvitation(w http.ResponseWriter, r *http.Request) {
+	invID, ok := parseUUIDPath(r, "invitationId")
+	if !ok {
+		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "Invitation not found")
+		return
+	}
+	tCtx := getTenantCtx(r.Context())
+	if err := s.store.RevokeInvitation(r.Context(), tCtx.OrganizationID, invID, tCtx.Role); err != nil {
+		mapStoreError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAcceptInvitation(w http.ResponseWriter, r *http.Request) {
+	rawToken := strings.TrimSpace(r.PathValue("token"))
+	if rawToken == "" {
+		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "Invitation not found")
+		return
+	}
+	uid := getUserID(r.Context())
+	u, err := s.store.GetUserByID(r.Context(), uid)
+	if err != nil {
+		mapStoreError(w, r, err)
+		return
+	}
+	orgID, role, err := s.store.AcceptInvitation(r.Context(), auth.HashToken(rawToken), uid, u.Email)
+	if err != nil {
+		mapStoreError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"organization_id": orgID,
+		"role":            role,
+	})
+}
