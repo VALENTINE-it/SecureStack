@@ -3,9 +3,12 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ApiClientError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Icon } from '../components/Icons';
+import { ThemeSwitch } from '../components/ThemeSwitch';
+import { useTheme } from '../theme/ThemeContext';
 
 export function LoginPage() {
   const { login } = useAuth();
+  const { theme, setTheme } = useTheme();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -27,7 +30,15 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#f7f7f5] px-4">
+    <div className="relative flex min-h-screen items-center justify-center bg-[#f7f7f5] px-4">
+      <div className="absolute right-6 top-6">
+        <ThemeSwitch
+          checked={theme === 'light'}
+          onChange={(isLight) => setTheme(isLight ? 'light' : 'dark')}
+          scale={0.6}
+          ariaLabel="Toggle light and dark mode"
+        />
+      </div>
       <div className="w-full max-w-md rounded-2xl border border-[#e8e7e3] bg-white p-8 shadow-[0_7px_28px_rgba(33,34,40,.05)]">
         <div className="mb-6 flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-[#6553d9] text-white shadow-[0_5px_14px_rgba(101,83,217,.25)]">
