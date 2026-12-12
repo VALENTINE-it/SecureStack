@@ -91,7 +91,7 @@ func initStore(ctx context.Context, cfg config.Config, cipher *auth.CredentialCi
 			return nil, nil, errors.New("in-memory store is forbidden in production")
 		}
 		ms := store.NewMemStore()
-		if false && cfg.DevSeed {
+		if cfg.DevSeed {
 			logger.Warn("starting API with explicit dev in-memory fixture seed")
 			if err := seedDevMemStore(ctx, ms, cipher); err != nil {
 				return nil, nil, err
