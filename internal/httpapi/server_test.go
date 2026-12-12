@@ -263,5 +263,59 @@ func TestTenantIsolationRBACWriteOnlyPATAndSoftDelete(t *testing.T) {
 	_ = tenant.RoleViewer
 }
 
-_ = tenant.RoleViewer
+func TestCreateProjectPreservesIDForWorkerPATDecryption(t *testing.T) {
+	srv, st, h := newTestServer(t)
+	ctx := context.Background()
+
+	reg := doReq(h, "POST", "/api/v1/auth/register", map[string]string{
+		"email": "pat-aad@acme.dev", "password": "correct-horse-battery-staple", "full_name": "PAT Owner",
+	}, "", nil, "")
+	if reg.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", reg.Code, reg.Body.String())
+	}
+	var ses struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(reg.Body.Bytes(), &ses)
+
+	orgRes := doReq(h, "POST", "/api/v1/orgs", map[string]string{
+		"name": "PAT Org", "slug": "pat-org",
+	}, ses.AccessToken, nil, "")
+	var org store.Organization
+	_ = json.Unmarshal(orgRes.Body.Bytes(), &org)
+
+	patSecret := "ss_test_pat_aad_consistent_123456"
+	projRes := doReq(h, "POST", "/api/v1/orgs/"+org.ID.String()+"/projects", map[string]any{
+		"name":             "Private Service",
+		"slug":             "private-service",
+		"source_type":      "git_url",
+		"repository_url":   "https://github.com/acme/private-service.git",
+		"repository_token": patSecret,
+	}, ses.AccessToken, nil, "")
+	if projRes.Code != http.StatusCreated {
+		t.Fatalf("project create failed: %d %s", projRes.Code, projRes.Body.String())
+	}
+	var created store.Project
+	_ = json.Unmarshal(projRes.Body.Bytes(), &created)
+
+	persisted, err := st.GetProject(ctx, org.ID, created.ID)
+	if err != nil {
+		t.Fatalf("store.GetProject failed: %v", err)
+	}
+	if persisted.ID != created.ID {
+		t.Fatalf("persisted project ID mismatch: got %s, want %s", persisted.ID, created.ID)
+	}
+
+	plaintext, err := srv.credCipher.Decrypt(org.ID, persisted.ID, persisted.EncryptedCredential, persisted.CredentialNonce)
+	if err != nil {
+		t.Fatalf("worker PAT decryption with persisted project ID failed: %v", err)
+	}
+	defer clear(plaintext)
+	if string(plaintext) != patSecret {
+		t.Fatalf("decrypted PAT mismatch: got %q, want %q", string(plaintext), patSecret)
+	}
+
+	if _, err := srv.credCipher.Decrypt(org.ID, uuid.New(), persisted.EncryptedCredential, persisted.CredentialNonce); err == nil {
+		t.Fatalf("expected decryption with a different project ID to fail GCM auth")
+	}
 }
