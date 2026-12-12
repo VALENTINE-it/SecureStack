@@ -421,5 +421,131 @@ func normalizePyPI(name string) string {
 	return strings.ToLower(strings.ReplaceAll(name, "_", "-"))
 }
 
-func IsVersionAffected(_, _ string, _ [][]RangeEvent) bool { return false }
-func MapCVSSSeverity(_ *float64, _ string) (scanner.Severity, string) { return scanner.SeverityMedium, "fallback" }
+// IsVersionAffected evaluates OSV range events using ecosystem version semantics.
+func IsVersionAffected(ecosystem, installed string, ranges [][]RangeEvent) bool {
+	for _, r := range ranges {
+		var introduced string
+		var fixed string
+		var lastAffected string
+		for _, ev := range r {
+			if ev.Introduced != "" {
+				introduced = ev.Introduced
+			}
+			if ev.Fixed != "" {
+				fixed = ev.Fixed
+			}
+			if ev.LastEffect != "" {
+				lastAffected = ev.LastEffect
+			}
+		}
+		if introduced != "" && introduced != "0" {
+			if compareVersion(ecosystem, installed, introduced) < 0 {
+				continue
+			}
+		}
+		if fixed != "" {
+			if compareVersion(ecosystem, installed, fixed) < 0 {
+				return true
+			}
+			continue
+		}
+		if lastAffected != "" {
+			if compareVersion(ecosystem, installed, lastAffected) <= 0 {
+				return true
+			}
+			continue
+		}
+		if introduced != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func compareVersion(ecosystem, a, b string) int {
+	if ecosystem == "go" || ecosystem == "npm" {
+		va := ensureV(a)
+		vb := ensureV(b)
+		if semver.IsValid(va) && semver.IsValid(vb) {
+			return semver.Compare(va, vb)
+		}
+	}
+	return compareNumericParts(a, b)
+}
+
+func ensureV(v string) string {
+	v = strings.TrimSpace(v)
+	if !strings.HasPrefix(v, "v") {
+		return "v" + v
+	}
+	return v
+}
+
+func compareNumericParts(a, b string) int {
+	pa := strings.FieldsFunc(a, func(r rune) bool { return r == '.' || r == '-' || r == '+' })
+	pb := strings.FieldsFunc(b, func(r rune) bool { return r == '.' || r == '-' || r == '+' })
+	maxLen := len(pa)
+	if len(pb) > maxLen {
+		maxLen = len(pb)
+	}
+	for i := 0; i < maxLen; i++ {
+		var sa, sb string
+		if i < len(pa) {
+			sa = pa[i]
+		}
+		if i < len(pb) {
+			sb = pb[i]
+		}
+		na, erra := strconv.Atoi(sa)
+		nb, errb := strconv.Atoi(sb)
+		if erra == nil && errb == nil {
+			if na < nb {
+				return -1
+			}
+			if na > nb {
+				return 1
+			}
+			continue
+		}
+		if sa < sb {
+			return -1
+		}
+		if sa > sb {
+			return 1
+		}
+	}
+	return 0
+}
+
+// MapCVSSSeverity converts CVSS v3.1 score or OSV label to canonical Severity.
+func MapCVSSSeverity(score *float64, fallbackLabel string) (scanner.Severity, string) {
+	if score != nil {
+		s := *score
+		switch {
+		case s >= 9.0:
+			return scanner.SeverityCritical, "cvss"
+		case s >= 7.0:
+			return scanner.SeverityHigh, "cvss"
+		case s >= 4.0:
+			return scanner.SeverityMedium, "cvss"
+		case s > 0.0:
+			return scanner.SeverityLow, "cvss"
+		default:
+			return scanner.SeverityInfo, "cvss"
+		}
+	}
+	switch strings.ToUpper(strings.TrimSpace(fallbackLabel)) {
+	case "CRITICAL":
+		return scanner.SeverityCritical, "label"
+	case "HIGH":
+		return scanner.SeverityHigh, "label"
+	case "MODERATE", "MEDIUM":
+		return scanner.SeverityMedium, "label"
+	case "LOW":
+		return scanner.SeverityLow, "label"
+	case "INFO", "NONE":
+		return scanner.SeverityInfo, "label"
+	default:
+		return scanner.SeverityMedium, "fallback"
+	}
+}
