@@ -2,9 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { isLiveApiMode } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { useTheme } from '../theme/ThemeContext';
 import type { Role } from '../types/api';
 import { CommandSearchModal } from './CommandSearchModal';
 import { Icon, type IconName } from './Icons';
+import { ThemeSwitch } from './ThemeSwitch';
 
 interface NavItem {
   label: string;
@@ -24,6 +26,7 @@ export function AppShell({
 }) {
   const { user, organizations, activeOrg, setActiveOrgId, logout, switchDemoRole } =
     useAuth();
+  const { theme, setTheme } = useTheme();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -268,6 +271,12 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2">
+            <ThemeSwitch
+              checked={theme === 'light'}
+              onChange={(isLight) => setTheme(isLight ? 'light' : 'dark')}
+              scale={0.56}
+              ariaLabel="Toggle light and dark mode"
+            />
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
