@@ -193,9 +193,85 @@ func Load(allowDevDefaults bool) (Config, error) {
 	return cfg, nil
 }
 
-func validateDatabaseURL(envName, raw string, allowDevDefaults bool) error { return nil }
-func isInsecureSecret(b []byte) bool { return false }
-func randomSecretBytes(n int) ([]byte, error) { return make([]byte, n), nil }
-func decodeSecret(raw string) []byte { return []byte(raw) }
-func envOr(k, f string) string { return f }
-func envIntOr(k string, f int) int { return f }
+func validateDatabaseURL(envName, raw string, allowDevDefaults bool) error {
+	if raw == "" {
+		return fmt.Errorf("%s is required", envName)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%s is invalid: %w", envName, err)
+	}
+	if u.Scheme != "postgres" && u.Scheme != "postgresql" {
+		return fmt.Errorf("%s must use postgres:// or postgresql:// scheme", envName)
+	}
+	if u.Hostname() == "" || strings.Trim(u.Path, "/") == "" {
+		return fmt.Errorf("%s must include database host and name", envName)
+	}
+	if !allowDevDefaults {
+		if u.User == nil || u.User.Username() == "" {
+			return fmt.Errorf("%s must specify a database user", envName)
+		}
+		pw, hasPw := u.User.Password()
+		if !hasPw || strings.TrimSpace(pw) == "" {
+			return fmt.Errorf("%s must specify a non-empty database password", envName)
+		}
+		if isInsecureSecret([]byte(pw)) {
+			return fmt.Errorf("%s database password uses an insecure development or placeholder secret", envName)
+		}
+	}
+	return nil
+}
+
+func isInsecureSecret(b []byte) bool {
+	if len(b) == 0 {
+		return true
+	}
+	sum := sha256.Sum256(b)
+	if _, found := knownInsecureSecretHashes[hex.EncodeToString(sum[:])]; found {
+		return true
+	}
+	lower := strings.ToLower(string(b))
+	for _, marker := range insecureSecretMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func randomSecretBytes(n int) ([]byte, error) {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+func decodeSecret(raw string) []byte {
+	if strings.HasPrefix(raw, "base64:") {
+		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(raw, "base64:"))
+		if err == nil {
+			return b
+		}
+	}
+	return []byte(raw)
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envIntOr(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
