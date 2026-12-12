@@ -1481,5 +1481,44 @@ func (s *PGStore) GetDashboardSummary(ctx context.Context, orgID uuid.UUID, proj
 	return sum, err
 }
 
-func (s *PGStore) RecordAudit(_ context.Context, _ AuditEntry) error { return nil }
-func (s *PGStore) PurgeRetention(_ context.Context, _, _, _, _ time.Duration) error { return nil }
+func (s *PGStore) RecordAudit(ctx context.Context, entry AuditEntry) error {
+	metaBytes, _ := json.Marshal(entry.Metadata)
+	if entry.OrganizationID != nil {
+		return db.WithTenantTx(ctx, s.pool, *entry.OrganizationID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `
+				INSERT INTO audit_logs (organization_id, actor_user_id, action, resource_type, resource_id, ip_address, user_agent, metadata)
+				VALUES ($1, $2, $3, $4, $5, NULLIF($6,'')::inet, NULLIF($7,''), $8)
+			`, entry.OrganizationID, entry.ActorUserID, entry.Action, entry.ResourceType, entry.ResourceID, entry.IPAddress, entry.UserAgent, metaBytes)
+			return err
+		})
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO audit_logs (organization_id, actor_user_id, action, resource_type, resource_id, ip_address, user_agent, metadata)
+		VALUES (NULL, $1, $2, $3, $4, NULLIF($5,'')::inet, NULLIF($6,''), $7)
+	`, entry.ActorUserID, entry.Action, entry.ResourceType, entry.ResourceID, entry.IPAddress, entry.UserAgent, metaBytes)
+	return err
+}
+
+func (s *PGStore) PurgeRetention(ctx context.Context, softDeleteGrace, tokenRetention, scanRetention, auditRetention time.Duration) error {
+	now := time.Now().UTC()
+	if _, err := s.pool.Exec(ctx, `DELETE FROM refresh_tokens WHERE expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, now.Add(-tokenRetention)); err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM organization_invitations WHERE expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, now.Add(-tokenRetention)); err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM password_reset_tokens WHERE expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, now.Add(-tokenRetention)); err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM projects WHERE deleted_at IS NOT NULL AND deleted_at < $1`, now.Add(-softDeleteGrace)); err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM organizations WHERE deleted_at IS NOT NULL AND deleted_at < $1`, now.Add(-softDeleteGrace)); err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM scans WHERE status IN ('completed', 'failed', 'canceled') AND completed_at < $1`, now.Add(-scanRetention)); err != nil {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM audit_logs WHERE created_at < $1`, now.Add(-auditRetention))
+	return err
+}
