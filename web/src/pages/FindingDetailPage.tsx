@@ -4,6 +4,7 @@ import { api, ApiClientError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { AppShell } from '../components/AppShell';
 import { Icon } from '../components/Icons';
+import { PinwheelLoader } from '../components/PinwheelLoader';
 import {
   FindingStatusBadge,
   formatRelativeTime,
@@ -111,8 +112,8 @@ export function FindingDetailPage() {
       </div>
 
       {!finding ? (
-        <div className="rounded-2xl border border-[#e8e7e3] bg-white p-8 text-center text-sm text-[#86878d]">
-          Loading finding…
+        <div className="flex items-center justify-center rounded-2xl border border-[#e8e7e3] bg-white p-10">
+          <PinwheelLoader label="Loading finding…" />
         </div>
       ) : (
         <div className="grid gap-5 lg:grid-cols-[1.45fr_.85fr]">
