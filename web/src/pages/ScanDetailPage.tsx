@@ -33,6 +33,14 @@ export function ScanDetailPage() {
     load().catch(() => {});
   }, [load]);
 
+  useEffect(() => {
+    if (!scan || (scan.status !== 'queued' && scan.status !== 'running')) return;
+    const timer = window.setInterval(() => {
+      load().catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [scan, load]);
+
   const handleCancel = async () => {
     if (!scan) return;
     const updated = await api.cancelScan(orgId, scan.id);
@@ -68,10 +76,20 @@ export function ScanDetailPage() {
                 <p className="mt-1 font-mono text-xs text-[#50665d]">
                   ID: {scan.id} · Trigger: {scan.trigger_type}
                   {scan.branch ? ` · Branch: ${scan.branch}` : ''}
+                  {scan.commit_sha ? ` · Commit: ${scan.commit_sha.slice(0, 7)}` : ''}
                   {scan.advisory_dataset_version
                     ? ` · OSV v${scan.advisory_dataset_version}`
                     : ''}
                 </p>
+                {scan.status === 'failed' && scan.error_message && (
+                  <div
+                    role="alert"
+                    className="mt-3 rounded-xl border border-[#f2c9c7] bg-[#fbe9e8] px-3.5 py-2.5 text-sm font-semibold text-[#9b342e]"
+                  >
+                    {scan.error_code ? `${scan.error_code}: ` : ''}
+                    {scan.error_message}
+                  </div>
+                )}
               </div>
               {can('scan:trigger') &&
                 (scan.status === 'queued' || scan.status === 'running') && (
