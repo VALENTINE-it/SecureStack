@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,10 +94,18 @@ func (s *PGStore) ReplaceDataset(ctx context.Context, mode, sourceRef, sha256Hex
 	for _, a := range advisories {
 		rangesJSON, _ := json.Marshal(a.AffectedRanges)
 		refsJSON, _ := json.Marshal([]string{a.AdvisoryURL})
+		aliases := a.Aliases
+		if aliases == nil {
+			aliases = []string{}
+		}
+		fixed := a.FixedVersions
+		if fixed == nil {
+			fixed = []string{}
+		}
 		rows = append(rows, []any{
-			nextVer, a.AdvisoryID, a.Ecosystem, a.PackageName, a.Aliases,
+			nextVer, a.AdvisoryID, a.Ecosystem, a.PackageName, aliases,
 			string(a.Severity), a.CVSSScore, a.CVSSVector, a.Summary, a.Details,
-			rangesJSON, a.FixedVersions, refsJSON, now, now,
+			rangesJSON, fixed, refsJSON, now, now,
 		})
 	}
 
@@ -132,6 +141,33 @@ func (s *PGStore) ReplaceDataset(ctx context.Context, mode, sourceRef, sha256Hex
 		return 0, err
 	}
 	return nextVer, nil
+}
+
+func (s *PGStore) RecordSyncFailure(ctx context.Context, mode, sourceRef, errMsg string) error {
+	tx, err := s.syncPool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var activeVer int64
+	if err := tx.QueryRow(ctx, `SELECT active_version FROM advisory_dataset_state WHERE id = 1 FOR UPDATE`).Scan(&activeVer); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO advisory_sync_runs (dataset_version, source_mode, source_ref, status, error_message, completed_at)
+		VALUES ($1, $2, $3, 'failed', $4, NOW())
+	`, activeVer, mode, sourceRef, errMsg); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE advisory_dataset_state
+		SET last_attempt_at = NOW(), last_status = 'failed', last_error = $1, updated_at = NOW()
+		WHERE id = 1
+	`, errMsg); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *PGStore) CleanupOldGenerations(ctx context.Context, grace time.Duration) error {
@@ -398,6 +434,9 @@ func (s *PGStore) CreateOrganization(ctx context.Context, creatorID uuid.UUID, n
 		return o, err
 	}
 
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_org_id', $1, true)`, o.ID.String()); err != nil {
+		return o, err
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO organization_memberships (organization_id, user_id, role, invited_by)
 		VALUES ($1, $2, 'owner', $2)
@@ -413,47 +452,56 @@ func (s *PGStore) CreateOrganization(ctx context.Context, creatorID uuid.UUID, n
 
 func (s *PGStore) ListOrganizationsForUser(ctx context.Context, userID uuid.UUID, page, perPage int) ([]Organization, int, error) {
 	offset := (page - 1) * perPage
-	rows, err := s.pool.Query(ctx, `
-		SELECT o.id, o.name, o.slug, m.role, o.created_at, COUNT(*) OVER() AS total_cnt
-		FROM organizations o
-		JOIN organization_memberships m ON m.organization_id = o.id
-		WHERE m.user_id = $1 AND o.deleted_at IS NULL
-		ORDER BY o.created_at ASC
-		LIMIT $2 OFFSET $3
-	`, userID, perPage, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
 	var out []Organization
 	var total int
-	for rows.Next() {
-		var o Organization
-		var roleStr string
-		if err := rows.Scan(&o.ID, &o.Name, &o.Slug, &roleStr, &o.CreatedAt, &total); err != nil {
-			return nil, 0, err
+	err := db.WithUserTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT o.id, o.name, o.slug, m.role, o.created_at, COUNT(*) OVER() AS total_cnt
+			FROM organizations o
+			JOIN organization_memberships m ON m.organization_id = o.id
+			WHERE m.user_id = $1 AND o.deleted_at IS NULL
+			ORDER BY o.created_at ASC
+			LIMIT $2 OFFSET $3
+		`, userID, perPage, offset)
+		if err != nil {
+			return err
 		}
-		o.Role = tenant.Role(roleStr)
-		out = append(out, o)
-	}
-	return out, total, rows.Err()
+		defer rows.Close()
+
+		for rows.Next() {
+			var o Organization
+			var roleStr string
+			if err := rows.Scan(&o.ID, &o.Name, &o.Slug, &roleStr, &o.CreatedAt, &total); err != nil {
+				return err
+			}
+			o.Role = tenant.Role(roleStr)
+			out = append(out, o)
+		}
+		return rows.Err()
+	})
+	return out, total, err
 }
 
 func (s *PGStore) GetOrganizationForUser(ctx context.Context, orgID, userID uuid.UUID) (Organization, tenant.Role, error) {
 	var o Organization
 	var roleStr string
-	err := s.pool.QueryRow(ctx, `
-		SELECT o.id, o.name, o.slug, m.role, o.created_at
-		FROM organizations o
-		JOIN organization_memberships m ON m.organization_id = o.id
-		WHERE o.id = $1 AND m.user_id = $2 AND o.deleted_at IS NULL
-	`, orgID, userID).Scan(&o.ID, &o.Name, &o.Slug, &roleStr, &o.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return o, "", ErrNotFound
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT o.id, o.name, o.slug, m.role, o.created_at
+			FROM organizations o
+			JOIN organization_memberships m ON m.organization_id = o.id
+			WHERE o.id = $1 AND m.user_id = $2 AND o.deleted_at IS NULL
+		`, orgID, userID).Scan(&o.ID, &o.Name, &o.Slug, &roleStr, &o.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	})
+	if err != nil {
+		return o, "", err
 	}
 	o.Role = tenant.Role(roleStr)
-	return o, o.Role, err
+	return o, o.Role, nil
 }
 
 func (s *PGStore) UpdateOrganization(ctx context.Context, orgID uuid.UUID, name, slug *string) (Organization, error) {
@@ -505,216 +553,223 @@ func (s *PGStore) SoftDeleteOrganization(ctx context.Context, orgID uuid.UUID) e
 
 func (s *PGStore) ListMembers(ctx context.Context, orgID uuid.UUID, page, perPage int) ([]Member, int, error) {
 	offset := (page - 1) * perPage
-	rows, err := s.pool.Query(ctx, `
-		SELECT u.id, u.email, u.full_name, m.role, m.created_at, COUNT(*) OVER() AS total_cnt
-		FROM organization_memberships m
-		JOIN users u ON u.id = m.user_id
-		WHERE m.organization_id = $1 AND u.deleted_at IS NULL
-		ORDER BY m.created_at ASC
-		LIMIT $2 OFFSET $3
-	`, orgID, perPage, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
 	var out []Member
 	var total int
-	for rows.Next() {
-		var m Member
-		var r string
-		if err := rows.Scan(&m.UserID, &m.Email, &m.FullName, &r, &m.JoinedAt, &total); err != nil {
-			return nil, 0, err
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT u.id, u.email, u.full_name, m.role, m.created_at, COUNT(*) OVER() AS total_cnt
+			FROM organization_memberships m
+			JOIN users u ON u.id = m.user_id
+			WHERE m.organization_id = $1 AND u.deleted_at IS NULL
+			ORDER BY m.created_at ASC
+			LIMIT $2 OFFSET $3
+		`, orgID, perPage, offset)
+		if err != nil {
+			return err
 		}
-		m.Role = tenant.Role(r)
-		out = append(out, m)
-	}
-	return out, total, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var m Member
+			var r string
+			if err := rows.Scan(&m.UserID, &m.Email, &m.FullName, &r, &m.JoinedAt, &total); err != nil {
+				return err
+			}
+			m.Role = tenant.Role(r)
+			out = append(out, m)
+		}
+		return rows.Err()
+	})
+	return out, total, err
 }
 
 func (s *PGStore) IsOrgMember(ctx context.Context, orgID, userID uuid.UUID) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM organization_memberships WHERE organization_id = $1 AND user_id = $2)`, orgID, userID).Scan(&ok)
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM organization_memberships WHERE organization_id = $1 AND user_id = $2)`, orgID, userID).Scan(&ok)
+	})
 	return ok, err
 }
 
 func (s *PGStore) UpdateMemberRole(ctx context.Context, orgID, targetUserID uuid.UUID, newRole tenant.Role) (Member, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return Member{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Lock owner rows to enforce last-owner invariant transactionally
-	rows, err := tx.Query(ctx, `SELECT user_id FROM organization_memberships WHERE organization_id = $1 AND role = 'owner' FOR UPDATE`, orgID)
-	if err != nil {
-		return Member{}, err
-	}
-	ownerIDs := map[uuid.UUID]struct{}{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return Member{}, err
-		}
-		ownerIDs[id] = struct{}{}
-	}
-	rows.Close()
-
-	var currentRole string
-	err = tx.QueryRow(ctx, `SELECT role FROM organization_memberships WHERE organization_id = $1 AND user_id = $2`, orgID, targetUserID).Scan(&currentRole)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Member{}, ErrNotFound
-	}
-	if err != nil {
-		return Member{}, err
-	}
-	if currentRole == "owner" && newRole != tenant.RoleOwner && len(ownerIDs) <= 1 {
-		return Member{}, ErrLastOwner
-	}
-
-	if _, err := tx.Exec(ctx, `UPDATE organization_memberships SET role = $3, updated_at = NOW() WHERE organization_id = $1 AND user_id = $2`, orgID, targetUserID, string(newRole)); err != nil {
-		return Member{}, err
-	}
-
 	var m Member
-	var r string
-	if err := tx.QueryRow(ctx, `
-		SELECT u.id, u.email, u.full_name, m.role, m.created_at
-		FROM organization_memberships m JOIN users u ON u.id = m.user_id
-		WHERE m.organization_id = $1 AND m.user_id = $2
-	`, orgID, targetUserID).Scan(&m.UserID, &m.Email, &m.FullName, &r, &m.JoinedAt); err != nil {
-		return Member{}, err
-	}
-	m.Role = tenant.Role(r)
-	return m, tx.Commit(ctx)
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		// Lock owner rows to enforce last-owner invariant transactionally
+		rows, err := tx.Query(ctx, `SELECT user_id FROM organization_memberships WHERE organization_id = $1 AND role = 'owner' FOR UPDATE`, orgID)
+		if err != nil {
+			return err
+		}
+		ownerIDs := map[uuid.UUID]struct{}{}
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ownerIDs[id] = struct{}{}
+		}
+		rows.Close()
+
+		var currentRole string
+		err = tx.QueryRow(ctx, `SELECT role FROM organization_memberships WHERE organization_id = $1 AND user_id = $2`, orgID, targetUserID).Scan(&currentRole)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if currentRole == "owner" && newRole != tenant.RoleOwner && len(ownerIDs) <= 1 {
+			return ErrLastOwner
+		}
+
+		if _, err := tx.Exec(ctx, `UPDATE organization_memberships SET role = $3, updated_at = NOW() WHERE organization_id = $1 AND user_id = $2`, orgID, targetUserID, string(newRole)); err != nil {
+			return err
+		}
+
+		var r string
+		if err := tx.QueryRow(ctx, `
+			SELECT u.id, u.email, u.full_name, m.role, m.created_at
+			FROM organization_memberships m JOIN users u ON u.id = m.user_id
+			WHERE m.organization_id = $1 AND m.user_id = $2
+		`, orgID, targetUserID).Scan(&m.UserID, &m.Email, &m.FullName, &r, &m.JoinedAt); err != nil {
+			return err
+		}
+		m.Role = tenant.Role(r)
+		return nil
+	})
+	return m, err
 }
 
 func (s *PGStore) RemoveMember(ctx context.Context, orgID, targetUserID uuid.UUID) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT user_id FROM organization_memberships WHERE organization_id = $1 AND role = 'owner' FOR UPDATE`, orgID)
+		if err != nil {
+			return err
+		}
+		ownerCnt := 0
+		for rows.Next() {
+			ownerCnt++
+		}
+		rows.Close()
 
-	rows, err := tx.Query(ctx, `SELECT user_id FROM organization_memberships WHERE organization_id = $1 AND role = 'owner' FOR UPDATE`, orgID)
-	if err != nil {
+		var roleStr string
+		err = tx.QueryRow(ctx, `SELECT role FROM organization_memberships WHERE organization_id = $1 AND user_id = $2`, orgID, targetUserID).Scan(&roleStr)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if roleStr == "owner" && ownerCnt <= 1 {
+			return ErrLastOwner
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM organization_memberships WHERE organization_id = $1 AND user_id = $2`, orgID, targetUserID)
 		return err
-	}
-	ownerCnt := 0
-	for rows.Next() {
-		ownerCnt++
-	}
-	rows.Close()
-
-	var roleStr string
-	err = tx.QueryRow(ctx, `SELECT role FROM organization_memberships WHERE organization_id = $1 AND user_id = $2`, orgID, targetUserID).Scan(&roleStr)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if roleStr == "owner" && ownerCnt <= 1 {
-		return ErrLastOwner
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM organization_memberships WHERE organization_id = $1 AND user_id = $2`, orgID, targetUserID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 func (s *PGStore) CreateInvitation(ctx context.Context, orgID, invitedBy uuid.UUID, email string, role tenant.Role, tokenHash []byte, expiresAt time.Time) (Invitation, error) {
 	lower := strings.ToLower(strings.TrimSpace(email))
-	var alreadyMember bool
-	if err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM organization_memberships m JOIN users u ON u.id = m.user_id
-			WHERE m.organization_id = $1 AND LOWER(u.email) = $2 AND u.deleted_at IS NULL
-		)
-	`, orgID, lower).Scan(&alreadyMember); err != nil {
-		return Invitation{}, err
-	}
-	if alreadyMember {
-		return Invitation{}, ErrConflict
-	}
-
 	var inv Invitation
-	var r string
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO organization_invitations (organization_id, email, role, token_hash, invited_by, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, organization_id, email, role, expires_at, created_at
-	`, orgID, lower, string(role), tokenHash, invitedBy, expiresAt).
-		Scan(&inv.ID, &inv.OrganizationID, &inv.Email, &r, &inv.ExpiresAt, &inv.CreatedAt)
-	if isUniqueViolation(err) {
-		return inv, ErrConflict
-	}
-	inv.Role = tenant.Role(r)
-	inv.Status = "pending"
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		var alreadyMember bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM organization_memberships m JOIN users u ON u.id = m.user_id
+				WHERE m.organization_id = $1 AND LOWER(u.email) = $2 AND u.deleted_at IS NULL
+			)
+		`, orgID, lower).Scan(&alreadyMember); err != nil {
+			return err
+		}
+		if alreadyMember {
+			return ErrConflict
+		}
+
+		var r string
+		err := tx.QueryRow(ctx, `
+			INSERT INTO organization_invitations (organization_id, email, role, token_hash, invited_by, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id, organization_id, email, role, expires_at, created_at
+		`, orgID, lower, string(role), tokenHash, invitedBy, expiresAt).
+			Scan(&inv.ID, &inv.OrganizationID, &inv.Email, &r, &inv.ExpiresAt, &inv.CreatedAt)
+		if isUniqueViolation(err) {
+			return ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		inv.Role = tenant.Role(r)
+		inv.Status = "pending"
+		return nil
+	})
 	return inv, err
 }
 
 func (s *PGStore) ListInvitations(ctx context.Context, orgID uuid.UUID, statusFilter string, page, perPage int) ([]Invitation, int, error) {
 	offset := (page - 1) * perPage
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, organization_id, email, role, expires_at, accepted_at, revoked_at, created_at, COUNT(*) OVER() AS total_cnt
-		FROM organization_invitations
-		WHERE organization_id = $1
-		ORDER BY created_at DESC
-		LIMIT $2 OFFSET $3
-	`, orgID, perPage, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	now := time.Now().UTC()
 	var out []Invitation
 	var total int
-	for rows.Next() {
-		var inv Invitation
-		var r string
-		if err := rows.Scan(&inv.ID, &inv.OrganizationID, &inv.Email, &r, &inv.ExpiresAt, &inv.AcceptedAt, &inv.RevokedAt, &inv.CreatedAt, &total); err != nil {
-			return nil, 0, err
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, organization_id, email, role, expires_at, accepted_at, revoked_at, created_at, COUNT(*) OVER() AS total_cnt
+			FROM organization_invitations
+			WHERE organization_id = $1
+			ORDER BY created_at DESC
+			LIMIT $2 OFFSET $3
+		`, orgID, perPage, offset)
+		if err != nil {
+			return err
 		}
-		inv.Role = tenant.Role(r)
-		switch {
-		case inv.AcceptedAt != nil:
-			inv.Status = "accepted"
-		case inv.RevokedAt != nil:
-			inv.Status = "revoked"
-		case !inv.ExpiresAt.After(now):
-			inv.Status = "expired"
-		default:
-			inv.Status = "pending"
+		defer rows.Close()
+		now := time.Now().UTC()
+		for rows.Next() {
+			var inv Invitation
+			var r string
+			if err := rows.Scan(&inv.ID, &inv.OrganizationID, &inv.Email, &r, &inv.ExpiresAt, &inv.AcceptedAt, &inv.RevokedAt, &inv.CreatedAt, &total); err != nil {
+				return err
+			}
+			inv.Role = tenant.Role(r)
+			switch {
+			case inv.AcceptedAt != nil:
+				inv.Status = "accepted"
+			case inv.RevokedAt != nil:
+				inv.Status = "revoked"
+			case !inv.ExpiresAt.After(now):
+				inv.Status = "expired"
+			default:
+				inv.Status = "pending"
+			}
+			if statusFilter == "" || inv.Status == statusFilter {
+				out = append(out, inv)
+			}
 		}
-		if statusFilter == "" || inv.Status == statusFilter {
-			out = append(out, inv)
-		}
-	}
-	return out, total, rows.Err()
+		return rows.Err()
+	})
+	return out, total, err
 }
 
 func (s *PGStore) RevokeInvitation(ctx context.Context, orgID, invitationID uuid.UUID, actorRole tenant.Role) error {
-	var roleStr string
-	var acceptedAt, revokedAt *time.Time
-	err := s.pool.QueryRow(ctx, `
-		SELECT role, accepted_at, revoked_at FROM organization_invitations
-		WHERE organization_id = $1 AND id = $2
-	`, orgID, invitationID).Scan(&roleStr, &acceptedAt, &revokedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
+	return db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		var roleStr string
+		var acceptedAt, revokedAt *time.Time
+		err := tx.QueryRow(ctx, `
+			SELECT role, accepted_at, revoked_at FROM organization_invitations
+			WHERE organization_id = $1 AND id = $2
+		`, orgID, invitationID).Scan(&roleStr, &acceptedAt, &revokedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if roleStr == "owner" && actorRole != tenant.RoleOwner {
+			return ErrForbidden
+		}
+		if acceptedAt != nil || revokedAt != nil {
+			return ErrConflict
+		}
+		_, err = tx.Exec(ctx, `UPDATE organization_invitations SET revoked_at = NOW() WHERE organization_id = $1 AND id = $2`, orgID, invitationID)
 		return err
-	}
-	if roleStr == "owner" && actorRole != tenant.RoleOwner {
-		return ErrForbidden
-	}
-	if acceptedAt != nil || revokedAt != nil {
-		return ErrConflict
-	}
-	_, err = s.pool.Exec(ctx, `UPDATE organization_invitations SET revoked_at = NOW() WHERE id = $1`, invitationID)
-	return err
+	})
 }
 
 func (s *PGStore) AcceptInvitation(ctx context.Context, tokenHash []byte, userID uuid.UUID, userEmail string) (uuid.UUID, tenant.Role, error) {
@@ -724,16 +779,40 @@ func (s *PGStore) AcceptInvitation(ctx context.Context, tokenHash []byte, userID
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_invite_token_hash', $1, true)`, hex.EncodeToString(tokenHash)); err != nil {
+		return uuid.Nil, "", err
+	}
+
+	// Step 1: Resolve organization_id using the SELECT-only token_lookup RLS policy.
+	// PostgreSQL evaluates UPDATE RLS policies for SELECT ... FOR UPDATE, so we resolve
+	// orgID first, set app.current_org_id, and then lock the row with FOR UPDATE.
 	var invID, orgID uuid.UUID
+	err = tx.QueryRow(ctx, `
+		SELECT i.id, i.organization_id
+		FROM organization_invitations i
+		JOIN organizations o ON o.id = i.organization_id AND o.deleted_at IS NULL
+		WHERE i.token_hash = $1
+	`, tokenHash).Scan(&invID, &orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, "", ErrNotFound
+	}
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_org_id', $1, true)`, orgID.String()); err != nil {
+		return uuid.Nil, "", err
+	}
+
 	var email, roleStr string
 	var expiresAt time.Time
 	var acceptedAt, revokedAt *time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT i.id, i.organization_id, i.email, i.role, i.expires_at, i.accepted_at, i.revoked_at
-		FROM organization_invitations i
-		JOIN organizations o ON o.id = i.organization_id AND o.deleted_at IS NULL
-		WHERE i.token_hash = $1 FOR UPDATE
-	`, tokenHash).Scan(&invID, &orgID, &email, &roleStr, &expiresAt, &acceptedAt, &revokedAt)
+		SELECT email, role, expires_at, accepted_at, revoked_at
+		FROM organization_invitations
+		WHERE organization_id = $1 AND id = $2
+		FOR UPDATE
+	`, orgID, invID).Scan(&email, &roleStr, &expiresAt, &acceptedAt, &revokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, "", ErrNotFound
 	}
@@ -749,7 +828,7 @@ func (s *PGStore) AcceptInvitation(ctx context.Context, tokenHash []byte, userID
 	if !strings.EqualFold(email, strings.TrimSpace(userEmail)) {
 		return uuid.Nil, "", ErrForbidden
 	}
-	if _, err := tx.Exec(ctx, `UPDATE organization_invitations SET accepted_at = NOW() WHERE id = $1`, invID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE organization_invitations SET accepted_at = NOW() WHERE organization_id = $1 AND id = $2`, orgID, invID); err != nil {
 		return uuid.Nil, "", err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -886,6 +965,10 @@ func (s *PGStore) SoftDeleteProject(ctx context.Context, orgID, projectID uuid.U
 func (s *PGStore) CreateScan(ctx context.Context, sc Scan, maxOrgActive int) (Scan, error) {
 	var out Scan
 	err := db.WithTenantTx(ctx, s.pool, sc.OrganizationID, func(tx pgx.Tx) error {
+		// Serialize concurrent scan creation per organization to prevent bypassing maxOrgActive (GAP-M07).
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('scan_concurrency:' || $1::text))`, sc.OrganizationID.String()); err != nil {
+			return err
+		}
 		var exists bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM projects WHERE organization_id = $1 AND id = $2 AND deleted_at IS NULL)`, sc.OrganizationID, sc.ProjectID).Scan(&exists); err != nil {
 			return err
@@ -1437,6 +1520,9 @@ func (s *PGStore) GetDashboardSummary(ctx context.Context, orgID uuid.UUID, proj
 	sum.Scope.OrganizationID = orgID
 	sum.Scope.ProjectID = projectID
 	sum.Scope.Days = days
+	sum.RecentScans = []RecentScanSummary{}
+	sum.TopAffectedProjects = []ProjectRiskSummary{}
+	sum.Trend = []TrendPoint{}
 
 	ds, err := s.GetDatasetState(ctx)
 	if err == nil {
@@ -1490,9 +1576,37 @@ func (s *PGStore) GetDashboardSummary(ctx context.Context, orgID uuid.UUID, proj
 			}
 			sum.TopAffectedProjects = append(sum.TopAffectedProjects, pr)
 		}
-		return pRows.Err()
+		if err := pRows.Err(); err != nil {
+			return err
+		}
+
+		sRows, err := tx.Query(ctx, `
+			SELECT s.id, s.project_id, p.name, s.status, s.findings_new_count, s.findings_resolved_count, s.completed_at
+			FROM scans s
+			JOIN projects p ON p.organization_id = s.organization_id AND p.id = s.project_id AND p.deleted_at IS NULL
+			WHERE s.organization_id = $1 AND ($2::uuid IS NULL OR s.project_id = $2)
+			ORDER BY s.created_at DESC
+			LIMIT 5
+		`, orgID, projectID)
+		if err != nil {
+			return err
+		}
+		defer sRows.Close()
+		for sRows.Next() {
+			var rs RecentScanSummary
+			if err := sRows.Scan(&rs.ID, &rs.ProjectID, &rs.ProjectName, &rs.Status, &rs.FindingsNewCount, &rs.FindingsResolvedCount, &rs.CompletedAt); err != nil {
+				return err
+			}
+			sum.RecentScans = append(sum.RecentScans, rs)
+		}
+		return sRows.Err()
 	})
-	return sum, err
+	if err != nil {
+		return sum, err
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	sum.Trend = []TrendPoint{{Date: today, OpenedCount: sum.OpenFindingsTotal, ResolvedCount: 0}}
+	return sum, nil
 }
 
 func (s *PGStore) RecordAudit(ctx context.Context, entry AuditEntry) error {
@@ -1515,24 +1629,11 @@ func (s *PGStore) RecordAudit(ctx context.Context, entry AuditEntry) error {
 
 func (s *PGStore) PurgeRetention(ctx context.Context, softDeleteGrace, tokenRetention, scanRetention, auditRetention time.Duration) error {
 	now := time.Now().UTC()
-	if _, err := s.pool.Exec(ctx, `DELETE FROM refresh_tokens WHERE expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, now.Add(-tokenRetention)); err != nil {
-		return err
-	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM organization_invitations WHERE expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, now.Add(-tokenRetention)); err != nil {
-		return err
-	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM password_reset_tokens WHERE expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, now.Add(-tokenRetention)); err != nil {
-		return err
-	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM projects WHERE deleted_at IS NOT NULL AND deleted_at < $1`, now.Add(-softDeleteGrace)); err != nil {
-		return err
-	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM organizations WHERE deleted_at IS NOT NULL AND deleted_at < $1`, now.Add(-softDeleteGrace)); err != nil {
-		return err
-	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM scans WHERE status IN ('completed', 'failed', 'canceled') AND completed_at < $1`, now.Add(-scanRetention)); err != nil {
-		return err
-	}
-	_, err := s.pool.Exec(ctx, `DELETE FROM audit_logs WHERE created_at < $1`, now.Add(-auditRetention))
+	_, err := s.pool.Exec(ctx, `SELECT public.purge_retention_data($1, $2, $3, $4)`,
+		now.Add(-softDeleteGrace),
+		now.Add(-tokenRetention),
+		now.Add(-scanRetention),
+		now.Add(-auditRetention),
+	)
 	return err
 }
