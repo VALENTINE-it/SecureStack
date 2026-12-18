@@ -24,6 +24,7 @@ import (
 	"github.com/securestack/securestack/internal/scanner/dependency"
 	"github.com/securestack/securestack/internal/storage"
 	"github.com/securestack/securestack/internal/store"
+	"github.com/securestack/securestack/internal/worker"
 )
 
 func main() {
@@ -65,6 +66,12 @@ func main() {
 	}
 
 	srv := httpapi.NewServer(st, blobs, jwtRing, credCipher, logger, cfg.FrontendOrigin, cfg.CookieSecure)
+	runner, err := worker.NewRunner("api-inline", cfg.MaxOrgRunningScans, st, blobs, credCipher, cfg.SecretPepper, logger)
+	if err != nil {
+		logger.Error("inline scan runner init failed", "error", err)
+		os.Exit(1)
+	}
+	srv.SetScanRunner(runner)
 	if cfg.GitHubApp.Enabled {
 		ghClient, err := githubapp.NewClient(githubapp.ClientConfig{
 			AppID:         cfg.GitHubApp.AppID,
