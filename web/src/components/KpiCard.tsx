@@ -6,29 +6,48 @@ export function KpiCard({
   hint,
   accent,
   icon,
+  onClick,
 }: {
   label: string;
   value: string | number;
   hint: string;
   accent: string;
   icon: IconName;
+  onClick?: () => void;
 }) {
-  return (
-    <div className="rounded-2xl border border-[#e8e7e3] bg-white p-5 shadow-[0_7px_28px_rgba(33,34,40,.035)]">
-      <div className="flex items-center justify-between">
-        <span className="text-[12px] font-semibold text-[#86878d]">{label}</span>
+  const cardClasses =
+    'min-w-0 rounded-2xl border border-[#dfe6e1] bg-white p-4 text-left transition sm:p-5';
+
+  const content = (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-bold text-[#395349]">{label}</span>
         <span
-          className={`flex h-8 w-8 items-center justify-center rounded-[10px] ${accent}`}
+          className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${accent}`}
         >
           <Icon name={icon} size={16} />
         </span>
       </div>
-      <div className="mt-3 flex items-end gap-2">
-        <span className="text-[30px] font-bold leading-none tracking-[-0.04em] text-[#25262d]">
+      <div className="mt-3">
+        <span className="text-[34px] font-extrabold leading-none tracking-[-0.055em] text-[#172d25]">
           {value}
         </span>
-        <span className="mb-0.5 text-[11px] font-medium text-[#92939a]">{hint}</span>
+        <p className="mt-2 text-sm text-[#50665d]">{hint}</p>
       </div>
-    </div>
+    </>
   );
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className={`${cardClasses} w-full cursor-pointer hover:border-[#719586]`}
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return <div className={cardClasses}>{content}</div>;
 }
