@@ -43,6 +43,15 @@ export function ProjectDetailPage() {
     load().catch(() => {});
   }, [load]);
 
+  useEffect(() => {
+    const hasActive = scans.some((s) => s.status === 'queued' || s.status === 'running');
+    if (!hasActive) return;
+    const timer = window.setInterval(() => {
+      load().catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [scans, load]);
+
   const handleSoftDelete = async () => {
     await api.deleteProject(orgId, projectId);
     navigate(`/orgs/${orgId}/projects`);
@@ -126,8 +135,15 @@ export function ProjectDetailPage() {
                     <div>
                       <ScanStatusBadge status={s.status} />
                       <p className="mt-1 font-mono text-xs text-[#50665d]">
-                        {s.branch ?? 'archive'} · {formatRelativeTime(s.created_at)}
+                        {s.branch ?? 'archive'}
+                        {s.commit_sha ? ` @ ${s.commit_sha.slice(0, 7)}` : ''} ·{' '}
+                        {formatRelativeTime(s.created_at)}
                       </p>
+                      {s.status === 'failed' && s.error_message && (
+                        <p className="mt-1 text-xs font-semibold text-[#9b342e]">
+                          {s.error_message}
+                        </p>
+                      )}
                     </div>
                     <span className="text-sm font-bold text-[#172d25]">
                       {s.findings_total_count} findings
