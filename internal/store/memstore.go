@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -108,9 +109,13 @@ func (m *MemStore) GetDatasetState(_ context.Context) (advisory.DatasetState, er
 	return m.datasetState, nil
 }
 
-func (m *MemStore) ReplaceDataset(_ context.Context, mode, sourceRef, sha256Hex string, advisories []dependency.Advisory, _ bool) (int64, error) {
+func (m *MemStore) ReplaceDataset(_ context.Context, mode, sourceRef, sha256Hex string, advisories []dependency.Advisory, force bool) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	prevCount := m.datasetState.AdvisoryCount
+	if !force && prevCount > 0 && len(advisories) < prevCount/2 {
+		return 0, fmt.Errorf("sanity gate aborted OSV replacement: new count %d dropped >50%% from %d", len(advisories), prevCount)
+	}
 	nextVer := m.datasetState.ActiveVersion + 1
 	ecoCounts := map[string]int{}
 	for _, a := range advisories {
@@ -132,6 +137,13 @@ func (m *MemStore) ReplaceDataset(_ context.Context, mode, sourceRef, sha256Hex 
 		StaleAfterHours: m.datasetState.StaleAfterHours,
 	}
 	return nextVer, nil
+}
+
+func (m *MemStore) RecordSyncFailure(_ context.Context, _, _, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.datasetState.LastStatus = "failed"
+	return nil
 }
 
 func (m *MemStore) CleanupOldGenerations(_ context.Context, _ time.Duration) error {
@@ -1300,6 +1312,8 @@ func (m *MemStore) GetDashboardSummary(_ context.Context, orgID uuid.UUID, proje
 	sum.Scope.OrganizationID = orgID
 	sum.Scope.ProjectID = projectID
 	sum.Scope.Days = days
+	sum.RecentScans = []RecentScanSummary{}
+	sum.TopAffectedProjects = []ProjectRiskSummary{}
 	sum.AdvisoryIntel = advisory.ComputeFreshness(m.datasetState, time.Now().UTC())
 
 	projStats := map[uuid.UUID]*ProjectRiskSummary{}
