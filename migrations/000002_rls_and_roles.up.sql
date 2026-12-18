@@ -59,8 +59,9 @@ GRANT SELECT, UPDATE ON public.advisory_dataset_state TO securestack_advisory_sy
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.advisory_sync_runs TO securestack_advisory_sync;
 
 -- Queue definer minimal column grants
-GRANT SELECT (id, deleted_at) ON public.organizations, public.projects TO securestack_queue_definer;
-GRANT SELECT (id, organization_id, project_id, status, next_run_at, created_at, lease_expires_at, attempt_count, max_attempts, cancel_requested_at) ON public.scans TO securestack_queue_definer;
+GRANT SELECT (id, deleted_at) ON public.organizations TO securestack_queue_definer;
+GRANT SELECT (id, organization_id, deleted_at) ON public.projects TO securestack_queue_definer;
+GRANT SELECT (id, organization_id, project_id, status, next_run_at, created_at, started_at, lease_expires_at, attempt_count, max_attempts, cancel_requested_at) ON public.scans TO securestack_queue_definer;
 GRANT UPDATE (status, worker_id, attempt_count, started_at, lease_expires_at, error_code, error_message, completed_at) ON public.scans TO securestack_queue_definer;
 
 -- Enable and force RLS on all tenant-scoped tables
