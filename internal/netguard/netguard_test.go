@@ -1,11 +1,16 @@
 package netguard
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -103,5 +108,108 @@ func TestSafeHTTPClientBlocksUnsafeRedirects(t *testing.T) {
 	_, err := client.Get(ts.URL)
 	if err == nil {
 		t.Fatalf("expected redirect/SSRF block")
+	}
+}
+
+func TestSafeHTTPClientEnforcesHop0AllowlistBeforeDial(t *testing.T) {
+	dialCalled := false
+	d := NewPinnedDialer(nil)
+	client := SafeHTTPClient(d, []string{"api.osv.dev"})
+	// Replace dialer check by wrapping resolver: if hop-0 allowlist fails first, resolver is never hit
+	d.Resolver = &countingResolver{onCall: func() { dialCalled = true }}
+
+	if _, err := client.Get("https://evil.example.com/feed.json"); !errors.Is(err, ErrRedirectBlocked) {
+		t.Fatalf("expected ErrRedirectBlocked on hop-0 disallowed host, got %v", err)
+	}
+	if dialCalled {
+		t.Fatalf("expected hop-0 allowlist to block before DNS resolution/dial")
+	}
+	if _, err := client.Get("http://api.osv.dev/feed.json"); !errors.Is(err, ErrRedirectBlocked) {
+		t.Fatalf("expected ErrRedirectBlocked on hop-0 non-https scheme, got %v", err)
+	}
+}
+
+type countingResolver struct {
+	onCall func()
+}
+
+func (r *countingResolver) LookupIPAddr(_ context.Context, _ string) ([]net.IPAddr, error) {
+	if r.onCall != nil {
+		r.onCall()
+	}
+	return nil, errors.New("should not be called")
+}
+
+func TestConnectProxyRequiresAuthAndEnforcesByteCap(t *testing.T) {
+	upstreamLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstreamLn.Close()
+	go func() {
+		for {
+			c, err := upstreamLn.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(c, strings.Repeat("Z", 1024))
+			_ = c.Close()
+		}
+	}()
+
+	proxy, err := StartConnectProxy(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return net.Dial(network, upstreamLn.Addr().String())
+	}, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+
+	u, err := url.Parse(proxy.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Missing Proxy-Authorization -> 407
+	conn1, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(conn1, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+	resp1, err := http.ReadResponse(bufio.NewReader(conn1), nil)
+	_ = conn1.Close()
+	if err != nil || resp1.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("expected 407 without Proxy-Authorization, got status=%v err=%v", resp1, err)
+	}
+
+	// 2. Wrong Proxy-Authorization -> 407
+	conn2, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badAuth := base64.StdEncoding.EncodeToString([]byte("ss:wrong-token"))
+	_, _ = io.WriteString(conn2, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic "+badAuth+"\r\n\r\n")
+	resp2, err := http.ReadResponse(bufio.NewReader(conn2), nil)
+	_ = conn2.Close()
+	if err != nil || resp2.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("expected 407 with wrong Proxy-Authorization, got status=%v err=%v", resp2, err)
+	}
+
+	// 3. Valid Proxy-Authorization -> 200 Connection Established & byte cap enforced
+	conn3, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn3.Close()
+	goodAuth := base64.StdEncoding.EncodeToString([]byte("ss:" + proxy.AuthToken()))
+	_, _ = io.WriteString(conn3, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic "+goodAuth+"\r\n\r\n")
+	br := bufio.NewReader(conn3)
+	resp3, err := http.ReadResponse(br, nil)
+	if err != nil || resp3.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with valid Proxy-Authorization, got status=%v err=%v", resp3, err)
+	}
+	received, _ := io.ReadAll(br)
+	if len(received) > 256 {
+		t.Fatalf("expected proxy byte cap <= 256, got %d bytes", len(received))
 	}
 }
