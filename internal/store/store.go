@@ -81,6 +81,14 @@ type Store interface {
 	ListFindingEvents(ctx context.Context, orgID, findingID uuid.UUID, page, perPage int) ([]FindingEvent, int, error)
 	GetDashboardSummary(ctx context.Context, orgID uuid.UUID, projectID *uuid.UUID, days int) (DashboardSummary, error)
 
+	// GitHub App Installations (Stage A)
+	CreateGitHubInstallState(ctx context.Context, orgID, userID uuid.UUID, stateHash []byte, expiresAt time.Time) error
+	ConsumeGitHubInstallState(ctx context.Context, orgID, userID uuid.UUID, stateHash []byte) error
+	AssociateGitHubInstallation(ctx context.Context, inst GitHubInstallation, audit AuditEntry) (GitHubInstallation, error)
+	ListGitHubInstallations(ctx context.Context, orgID uuid.UUID, page, perPage int) ([]GitHubInstallation, int, error)
+	GetGitHubInstallation(ctx context.Context, orgID, installationID uuid.UUID) (GitHubInstallation, error)
+	DeactivateGitHubInstallation(ctx context.Context, orgID, installationID uuid.UUID, audit AuditEntry) error
+
 	// Audit & Retention
 	RecordAudit(ctx context.Context, entry AuditEntry) error
 	PurgeRetention(ctx context.Context, softDeleteGrace, tokenRetention, scanRetention, auditRetention time.Duration) error
