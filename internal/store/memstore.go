@@ -1030,6 +1030,23 @@ func (m *MemStore) ClaimNextScan(_ context.Context, _ string, maxOrgRunning int)
 	}, nil
 }
 
+func (m *MemStore) StartScanExecution(_ context.Context, orgID, scanID uuid.UUID, _ string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.scans[scanID]
+	if !ok || s.OrganizationID != orgID || s.Status != "queued" {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	s.Status = "running"
+	s.AttemptCount++
+	if s.StartedAt == nil {
+		s.StartedAt = &now
+	}
+	m.scans[scanID] = s
+	return true, nil
+}
+
 func (m *MemStore) FailExhaustedScans(_ context.Context) (int, error) { return 0, nil }
 
 func (m *MemStore) RenewScanLease(_ context.Context, orgID, scanID uuid.UUID) (bool, error) {
