@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/securestack/securestack/internal/auth"
+	"github.com/securestack/securestack/internal/netguard"
 	"github.com/securestack/securestack/internal/scanner"
 	"github.com/securestack/securestack/internal/scanner/dependency"
 	"github.com/securestack/securestack/internal/scanner/secrets"
@@ -172,7 +174,8 @@ func (r *Runner) processScan(parentCtx context.Context, job store.ClaimedScan) {
 				_ = r.store.MarkScanCanceled(parentCtx, job.OrganizationID, job.ScanID)
 				return
 			}
-			_ = r.store.MarkScanFailed(parentCtx, job.OrganizationID, job.ScanID, "GIT_CLONE_FAILED", err.Error(), false, time.Now())
+			r.logger.Warn("git clone failed", "organization_id", job.OrganizationID, "scan_id", job.ScanID, "error", err)
+			_ = r.store.MarkScanFailed(parentCtx, job.OrganizationID, job.ScanID, "GIT_CLONE_FAILED", sanitizeCloneError(err), false, time.Now())
 			return
 		}
 	} else {
@@ -208,7 +211,8 @@ func (r *Runner) processScan(parentCtx context.Context, job store.ClaimedScan) {
 		eerr := scanner.ExtractArchive(tmpZip, extractDir)
 		_ = os.Remove(tmpZip)
 		if eerr != nil {
-			_ = r.store.MarkScanFailed(parentCtx, job.OrganizationID, job.ScanID, "ARCHIVE_INVALID", fmt.Sprintf("Archive rejected: %v", eerr), false, time.Now())
+			r.logger.Warn("archive extraction failed", "organization_id", job.OrganizationID, "scan_id", job.ScanID, "error", eerr)
+			_ = r.store.MarkScanFailed(parentCtx, job.OrganizationID, job.ScanID, "ARCHIVE_INVALID", sanitizeArchiveError(eerr), false, time.Now())
 			return
 		}
 		workDir = extractDir
@@ -246,4 +250,49 @@ func (r *Runner) processScan(parentCtx context.Context, job store.ClaimedScan) {
 		return
 	}
 	r.logger.Info("scan completed", "organization_id", job.OrganizationID, "scan_id", job.ScanID, "findings", len(allFindings))
+}
+
+func sanitizeCloneError(err error) string {
+	switch {
+	case errors.Is(err, netguard.ErrInvalidRepoURL):
+		return "Repository URL rejected by security policy"
+	case errors.Is(err, netguard.ErrInvalidBranchRef):
+		return "Invalid branch reference"
+	case errors.Is(err, netguard.ErrSSRFBlocked):
+		return "Repository host blocked by SSRF network policy"
+	case errors.Is(err, scanner.ErrArchiveTooLarge):
+		return "Repository checkout exceeds maximum size or file count limit"
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "blocked by ssrf"):
+		return "Repository host blocked by SSRF network policy"
+	case strings.Contains(lower, "authentication failed"), strings.Contains(lower, "could not read username"), strings.Contains(lower, "invalid credentials"):
+		return "Git authentication failed; verify repository access token"
+	case strings.Contains(lower, "remote branch") && strings.Contains(lower, "not found"):
+		return "Target branch not found in repository"
+	case strings.Contains(lower, "repository not found"), strings.Contains(lower, "not found"):
+		return "Repository not found or inaccessible"
+	case strings.Contains(lower, "forbidden symlink"):
+		return "Repository contains forbidden symlink"
+	case strings.Contains(lower, "deadline exceeded"), strings.Contains(lower, "timed out"):
+		return "Repository clone timed out"
+	default:
+		return "Unable to clone repository from remote URL"
+	}
+}
+
+func sanitizeArchiveError(err error) string {
+	switch {
+	case errors.Is(err, scanner.ErrZipSlip):
+		return "Archive rejected: invalid entry path traversal"
+	case errors.Is(err, scanner.ErrSymlinkEntry):
+		return "Archive rejected: forbidden symlink, hardlink, or special file"
+	case errors.Is(err, scanner.ErrArchiveTooLarge):
+		return "Archive rejected: exceeds uncompressed size, entry count, or nesting limit"
+	case errors.Is(err, scanner.ErrUnsupportedFormat):
+		return "Archive rejected: expected .zip or .tar.gz format"
+	default:
+		return "Archive rejected: invalid or corrupt archive"
+	}
 }
