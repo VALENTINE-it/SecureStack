@@ -2,7 +2,13 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -146,4 +152,116 @@ func TestLoadExplicitDevModeGeneratesEphemeralRandomSecrets(t *testing.T) {
 	if IsDevModeEnv() {
 		t.Fatalf("SECURESTACK_USE_MEMSTORE alone must never enable IsDevModeEnv()")
 	}
+}
+
+func generateTestRSAPEM(t *testing.T, bits int, pkcs8 bool) []byte {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	if err != nil {
+		t.Fatalf("generate rsa key (%d bits): %v", bits, err)
+	}
+	if pkcs8 {
+		der, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			t.Fatalf("marshal pkcs8: %v", err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+}
+
+func TestLoadGitHubAppConfigValidation(t *testing.T) {
+	t.Run("disabled by default passes without github env vars", func(t *testing.T) {
+		setStrongProdEnv(t)
+		t.Setenv("SECURESTACK_GITHUB_APP_ENABLED", "false")
+		cfg, err := Load(false)
+		if err != nil {
+			t.Fatalf("Load failed: %v", err)
+		}
+		if cfg.GitHubApp.Enabled {
+			t.Fatalf("expected GitHubApp.Enabled=false")
+		}
+	})
+
+	pem2048 := generateTestRSAPEM(t, 2048, false)
+	pem1024 := generateTestRSAPEM(t, 1024, false)
+
+	setValidGH := func(t *testing.T) {
+		t.Helper()
+		setStrongProdEnv(t)
+		t.Setenv("SECURESTACK_GITHUB_APP_ENABLED", "true")
+		t.Setenv("SECURESTACK_GITHUB_APP_ID", "123456")
+		t.Setenv("SECURESTACK_GITHUB_APP_SLUG", "securestack-scanner")
+		t.Setenv("SECURESTACK_GITHUB_APP_CLIENT_ID", "Iv1.abcdef1234567890")
+		t.Setenv("SECURESTACK_GITHUB_APP_CLIENT_SECRET", "prod-oauth-client-secret-32-bytes!!")
+		t.Setenv("SECURESTACK_GITHUB_APP_PRIVATE_KEY_PEM", "base64:"+base64.StdEncoding.EncodeToString(pem2048))
+		t.Setenv("SECURESTACK_GITHUB_APP_PRIVATE_KEY_FILE", "")
+	}
+
+	t.Run("valid base64 PEM succeeds", func(t *testing.T) {
+		setValidGH(t)
+		cfg, err := Load(false)
+		if err != nil {
+			t.Fatalf("expected valid GitHub App config to load: %v", err)
+		}
+		if !cfg.GitHubApp.Enabled || cfg.GitHubApp.AppID != 123456 || cfg.GitHubApp.AppSlug != "securestack-scanner" {
+			t.Fatalf("unexpected GitHubApp config: %+v", cfg.GitHubApp)
+		}
+	})
+
+	t.Run("valid PEM loaded from file succeeds", func(t *testing.T) {
+		setValidGH(t)
+		p := filepath.Join(t.TempDir(), "gh-app.pem")
+		if err := os.WriteFile(p, generateTestRSAPEM(t, 2048, true), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("SECURESTACK_GITHUB_APP_PRIVATE_KEY_PEM", "")
+		t.Setenv("SECURESTACK_GITHUB_APP_PRIVATE_KEY_FILE", p)
+		cfg, err := Load(false)
+		if err != nil {
+			t.Fatalf("expected file-based PEM config to succeed: %v", err)
+		}
+		if len(cfg.GitHubApp.PrivateKeyPEM) == 0 {
+			t.Fatalf("expected non-empty PrivateKeyPEM")
+		}
+	})
+
+	t.Run("rejects weak 1024-bit RSA key", func(t *testing.T) {
+		setValidGH(t)
+		t.Setenv("SECURESTACK_GITHUB_APP_PRIVATE_KEY_PEM", string(pem1024))
+		if _, err := Load(false); err == nil {
+			t.Fatalf("expected 1024-bit RSA key to be rejected")
+		}
+	})
+
+	t.Run("rejects corrupt PEM", func(t *testing.T) {
+		setValidGH(t)
+		t.Setenv("SECURESTACK_GITHUB_APP_PRIVATE_KEY_PEM", "not-a-valid-pem")
+		if _, err := Load(false); err == nil {
+			t.Fatalf("expected corrupt PEM to be rejected")
+		}
+	})
+
+	t.Run("rejects insecure placeholder client secret in production", func(t *testing.T) {
+		setValidGH(t)
+		t.Setenv("SECURESTACK_GITHUB_APP_CLIENT_SECRET", "dev-only-placeholder-client-secret")
+		if _, err := Load(false); err == nil {
+			t.Fatalf("expected insecure client secret to be rejected in production")
+		}
+	})
+
+	t.Run("rejects invalid app id, slug, and missing client id", func(t *testing.T) {
+		for _, tc := range []struct{ key, val string }{
+			{"SECURESTACK_GITHUB_APP_ID", "0"},
+			{"SECURESTACK_GITHUB_APP_SLUG", "../bad"},
+			{"SECURESTACK_GITHUB_APP_CLIENT_ID", ""},
+			{"SECURESTACK_GITHUB_APP_CLIENT_SECRET", "short"},
+		} {
+			setValidGH(t)
+			t.Setenv(tc.key, tc.val)
+			if _, err := Load(false); err == nil {
+				t.Fatalf("expected Load to fail for %s=%q", tc.key, tc.val)
+			}
+		}
+	})
 }
