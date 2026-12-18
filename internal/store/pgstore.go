@@ -1609,6 +1609,229 @@ func (s *PGStore) GetDashboardSummary(ctx context.Context, orgID uuid.UUID, proj
 	return sum, nil
 }
 
+func (s *PGStore) CreateGitHubInstallState(ctx context.Context, orgID, userID uuid.UUID, stateHash []byte, expiresAt time.Time) error {
+	return db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO github_install_states (organization_id, user_id, state_hash, expires_at)
+			VALUES ($1, $2, $3, $4)
+		`, orgID, userID, stateHash, expiresAt)
+		return err
+	})
+}
+
+func (s *PGStore) ConsumeGitHubInstallState(ctx context.Context, orgID, userID uuid.UUID, stateHash []byte) error {
+	return db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		var id uuid.UUID
+		err := tx.QueryRow(ctx, `
+			UPDATE github_install_states
+			SET consumed_at = NOW()
+			WHERE organization_id = $1
+			  AND user_id = $2
+			  AND state_hash = $3
+			  AND consumed_at IS NULL
+			  AND expires_at > NOW()
+			RETURNING id
+		`, orgID, userID, stateHash).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrForbidden
+		}
+		return err
+	})
+}
+
+func (s *PGStore) AssociateGitHubInstallation(ctx context.Context, inst GitHubInstallation, audit AuditEntry) (GitHubInstallation, error) {
+	var out GitHubInstallation
+	perms := inst.Permissions
+	if perms == nil {
+		perms = map[string]string{}
+	}
+	permsJSON, _ := json.Marshal(perms)
+
+	err := db.WithTenantTx(ctx, s.pool, inst.OrganizationID, func(tx pgx.Tx) error {
+		var rawPerms []byte
+		err := tx.QueryRow(ctx, `
+			SELECT id, organization_id, github_installation_id, account_id, account_login,
+			       account_type, repository_selection, permissions_json, connected_by_user_id,
+			       suspended_at, created_at, updated_at
+			FROM github_installations
+			WHERE organization_id = $1
+			  AND github_installation_id = $2
+			  AND uninstalled_at IS NULL
+			FOR UPDATE
+		`, inst.OrganizationID, inst.GitHubInstallationID).Scan(
+			&out.ID, &out.OrganizationID, &out.GitHubInstallationID, &out.AccountID, &out.AccountLogin,
+			&out.AccountType, &out.RepositorySelection, &rawPerms, &out.ConnectedByUserID,
+			&out.SuspendedAt, &out.CreatedAt, &out.UpdatedAt,
+		)
+		if err == nil {
+			err = tx.QueryRow(ctx, `
+				UPDATE github_installations
+				SET account_id = $3,
+				    account_login = $4,
+				    account_type = $5,
+				    repository_selection = $6,
+				    permissions_json = $7,
+				    connected_by_user_id = $8,
+				    suspended_at = $9,
+				    updated_at = NOW()
+				WHERE organization_id = $1 AND id = $2
+				RETURNING id, organization_id, github_installation_id, account_id, account_login,
+				          account_type, repository_selection, permissions_json, connected_by_user_id,
+				          suspended_at, created_at, updated_at
+			`, inst.OrganizationID, out.ID, inst.AccountID, inst.AccountLogin, inst.AccountType,
+				inst.RepositorySelection, permsJSON, inst.ConnectedByUserID, inst.SuspendedAt).Scan(
+				&out.ID, &out.OrganizationID, &out.GitHubInstallationID, &out.AccountID, &out.AccountLogin,
+				&out.AccountType, &out.RepositorySelection, &rawPerms, &out.ConnectedByUserID,
+				&out.SuspendedAt, &out.CreatedAt, &out.UpdatedAt,
+			)
+			if err != nil {
+				return err
+			}
+		} else if errors.Is(err, pgx.ErrNoRows) {
+			id := inst.ID
+			if id == uuid.Nil {
+				id = uuid.New()
+			}
+			err = tx.QueryRow(ctx, `
+				INSERT INTO github_installations (
+					id, organization_id, github_installation_id, account_id, account_login,
+					account_type, repository_selection, permissions_json, connected_by_user_id, suspended_at
+				)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				RETURNING id, organization_id, github_installation_id, account_id, account_login,
+				          account_type, repository_selection, permissions_json, connected_by_user_id,
+				          suspended_at, created_at, updated_at
+			`, id, inst.OrganizationID, inst.GitHubInstallationID, inst.AccountID, inst.AccountLogin,
+				inst.AccountType, inst.RepositorySelection, permsJSON, inst.ConnectedByUserID, inst.SuspendedAt).Scan(
+				&out.ID, &out.OrganizationID, &out.GitHubInstallationID, &out.AccountID, &out.AccountLogin,
+				&out.AccountType, &out.RepositorySelection, &rawPerms, &out.ConnectedByUserID,
+				&out.SuspendedAt, &out.CreatedAt, &out.UpdatedAt,
+			)
+			if err != nil {
+				if isUniqueViolation(err) {
+					return ErrConflict
+				}
+				return err
+			}
+		} else {
+			return err
+		}
+		out.Permissions = map[string]string{}
+		_ = json.Unmarshal(rawPerms, &out.Permissions)
+
+		if audit.Action != "" {
+			if audit.ResourceID == nil {
+				idCopy := out.ID
+				audit.ResourceID = &idCopy
+			}
+			metaBytes, _ := json.Marshal(audit.Metadata)
+			if _, aerr := tx.Exec(ctx, `
+				INSERT INTO audit_logs (organization_id, actor_user_id, action, resource_type, resource_id, ip_address, user_agent, metadata)
+				VALUES ($1, $2, $3, $4, $5, NULLIF($6,'')::inet, NULLIF($7,''), $8)
+			`, inst.OrganizationID, audit.ActorUserID, audit.Action, audit.ResourceType, audit.ResourceID, audit.IPAddress, audit.UserAgent, metaBytes); aerr != nil {
+				return aerr
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (s *PGStore) ListGitHubInstallations(ctx context.Context, orgID uuid.UUID, page, perPage int) ([]GitHubInstallation, int, error) {
+	var out []GitHubInstallation
+	var total int
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		offset := (page - 1) * perPage
+		rows, err := tx.Query(ctx, `
+			SELECT id, organization_id, github_installation_id, account_id, account_login,
+			       account_type, repository_selection, permissions_json, connected_by_user_id,
+			       suspended_at, created_at, updated_at, COUNT(*) OVER() AS total_cnt
+			FROM github_installations
+			WHERE organization_id = $1 AND uninstalled_at IS NULL
+			ORDER BY created_at DESC
+			LIMIT $2 OFFSET $3
+		`, orgID, perPage, offset)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var inst GitHubInstallation
+			var rawPerms []byte
+			if err := rows.Scan(
+				&inst.ID, &inst.OrganizationID, &inst.GitHubInstallationID, &inst.AccountID, &inst.AccountLogin,
+				&inst.AccountType, &inst.RepositorySelection, &rawPerms, &inst.ConnectedByUserID,
+				&inst.SuspendedAt, &inst.CreatedAt, &inst.UpdatedAt, &total,
+			); err != nil {
+				return err
+			}
+			inst.Permissions = map[string]string{}
+			_ = json.Unmarshal(rawPerms, &inst.Permissions)
+			out = append(out, inst)
+		}
+		return rows.Err()
+	})
+	return out, total, err
+}
+
+func (s *PGStore) GetGitHubInstallation(ctx context.Context, orgID, installationID uuid.UUID) (GitHubInstallation, error) {
+	var out GitHubInstallation
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		var rawPerms []byte
+		err := tx.QueryRow(ctx, `
+			SELECT id, organization_id, github_installation_id, account_id, account_login,
+			       account_type, repository_selection, permissions_json, connected_by_user_id,
+			       suspended_at, created_at, updated_at
+			FROM github_installations
+			WHERE organization_id = $1 AND id = $2 AND uninstalled_at IS NULL
+		`, orgID, installationID).Scan(
+			&out.ID, &out.OrganizationID, &out.GitHubInstallationID, &out.AccountID, &out.AccountLogin,
+			&out.AccountType, &out.RepositorySelection, &rawPerms, &out.ConnectedByUserID,
+			&out.SuspendedAt, &out.CreatedAt, &out.UpdatedAt,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		out.Permissions = map[string]string{}
+		_ = json.Unmarshal(rawPerms, &out.Permissions)
+		return nil
+	})
+	return out, err
+}
+
+func (s *PGStore) DeactivateGitHubInstallation(ctx context.Context, orgID, installationID uuid.UUID, audit AuditEntry) error {
+	return db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		res, err := tx.Exec(ctx, `
+			UPDATE github_installations
+			SET uninstalled_at = NOW(), updated_at = NOW()
+			WHERE organization_id = $1 AND id = $2 AND uninstalled_at IS NULL
+		`, orgID, installationID)
+		if err != nil {
+			return err
+		}
+		if res.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		if audit.Action != "" {
+			if audit.ResourceID == nil {
+				idCopy := installationID
+				audit.ResourceID = &idCopy
+			}
+			metaBytes, _ := json.Marshal(audit.Metadata)
+			if _, aerr := tx.Exec(ctx, `
+				INSERT INTO audit_logs (organization_id, actor_user_id, action, resource_type, resource_id, ip_address, user_agent, metadata)
+				VALUES ($1, $2, $3, $4, $5, NULLIF($6,'')::inet, NULLIF($7,''), $8)
+			`, orgID, audit.ActorUserID, audit.Action, audit.ResourceType, audit.ResourceID, audit.IPAddress, audit.UserAgent, metaBytes); aerr != nil {
+				return aerr
+			}
+		}
+		return nil
+	})
+}
+
 func (s *PGStore) RecordAudit(ctx context.Context, entry AuditEntry) error {
 	metaBytes, _ := json.Marshal(entry.Metadata)
 	if entry.OrganizationID != nil {
