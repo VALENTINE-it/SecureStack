@@ -95,6 +95,11 @@ func (r *Runner) RunPollLoop(ctx context.Context) {
 	}
 }
 
+// RunScan executes a single claimed scan immediately in an isolated workspace.
+func (r *Runner) RunScan(ctx context.Context, job store.ClaimedScan) {
+	r.processScan(ctx, job)
+}
+
 func (r *Runner) processScan(parentCtx context.Context, job store.ClaimedScan) {
 	scanCtx, cancel := context.WithTimeout(parentCtx, ScanDeadline)
 	defer cancel()
