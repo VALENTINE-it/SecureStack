@@ -48,7 +48,7 @@ export function PinwheelLoader({
         <div className={styles.line} />
       </div>
       {label && (
-        <span className="text-sm font-medium text-[#86878d]">{label}</span>
+        <span className="text-sm font-medium text-[#50665d]">{label}</span>
       )}
     </div>
   );
