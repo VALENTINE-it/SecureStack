@@ -44,28 +44,28 @@ export function ScanDetailPage() {
       <div className="mb-5">
         <Link
           to={`/orgs/${orgId}/scans`}
-          className="text-xs font-semibold text-[#6150ce] hover:underline"
+          className="text-sm font-bold text-[#276143] hover:underline"
         >
           ← Back to scans
         </Link>
       </div>
 
       {!scan ? (
-        <div className="flex items-center justify-center rounded-2xl border border-[#e8e7e3] bg-white p-10">
+        <div className="flex items-center justify-center rounded-2xl border border-[#dfe6e1] bg-white p-10">
           <PinwheelLoader label="Loading scan…" />
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="rounded-2xl border border-[#e8e7e3] bg-white p-6 shadow-[0_7px_28px_rgba(33,34,40,.035)]">
+          <div className="rounded-2xl border border-[#dfe6e1] bg-white p-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <div className="flex items-center gap-3">
-                  <h1 className="text-xl font-bold text-[#202128]">
+                  <h1 className="text-2xl font-extrabold tracking-tight text-[#172d25]">
                     {scan.project_name ?? 'Scan'}
                   </h1>
                   <ScanStatusBadge status={scan.status} />
                 </div>
-                <p className="mt-1 font-mono text-xs text-[#86878d]">
+                <p className="mt-1 font-mono text-xs text-[#50665d]">
                   ID: {scan.id} · Trigger: {scan.trigger_type}
                   {scan.branch ? ` · Branch: ${scan.branch}` : ''}
                   {scan.advisory_dataset_version
@@ -78,7 +78,7 @@ export function ScanDetailPage() {
                   <button
                     type="button"
                     onClick={handleCancel}
-                    className="h-9 rounded-xl border border-[#e8c6c4] bg-[#fbe9e8] px-4 text-xs font-bold text-[#bc4e49]"
+                    className="min-h-11 rounded-lg border border-[#e8c6c4] bg-[#fbe9e8] px-4 text-sm font-bold text-[#9b342e] hover:bg-[#f7d8d6]"
                   >
                     Cancel scan
                   </button>
@@ -86,51 +86,57 @@ export function ScanDetailPage() {
             </div>
 
             <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-xl bg-[#fafaf8] p-3">
-                <p className="text-[11px] text-[#86878d]">Total detected</p>
-                <p className="mt-1 text-xl font-bold text-[#25262d]">
+              <div className="rounded-xl border border-[#e1e9e3] bg-[#f3f6f3] p-3.5">
+                <p className="text-xs font-semibold text-[#50665d]">
+                  Total detected
+                </p>
+                <p className="mt-1 text-2xl font-extrabold tracking-tight text-[#172d25]">
                   {scan.findings_total_count}
                 </p>
               </div>
-              <div className="rounded-xl bg-[#fafaf8] p-3">
-                <p className="text-[11px] text-[#86878d]">New</p>
-                <p className="mt-1 text-xl font-bold text-[#bc4e49]">
+              <div className="rounded-xl border border-[#e1e9e3] bg-[#f3f6f3] p-3.5">
+                <p className="text-xs font-semibold text-[#50665d]">New</p>
+                <p className="mt-1 text-2xl font-extrabold tracking-tight text-[#9b342e]">
                   +{scan.findings_new_count}
                 </p>
               </div>
-              <div className="rounded-xl bg-[#fafaf8] p-3">
-                <p className="text-[11px] text-[#86878d]">Auto-resolved</p>
-                <p className="mt-1 text-xl font-bold text-[#368066]">
+              <div className="rounded-xl border border-[#e1e9e3] bg-[#f3f6f3] p-3.5">
+                <p className="text-xs font-semibold text-[#50665d]">
+                  Auto-resolved
+                </p>
+                <p className="mt-1 text-2xl font-extrabold tracking-tight text-[#275630]">
                   -{scan.findings_resolved_count}
                 </p>
               </div>
-              <div className="rounded-xl bg-[#fafaf8] p-3">
-                <p className="text-[11px] text-[#86878d]">Created</p>
-                <p className="mt-1 text-sm font-semibold text-[#25262d]">
+              <div className="rounded-xl border border-[#e1e9e3] bg-[#f3f6f3] p-3.5">
+                <p className="text-xs font-semibold text-[#50665d]">Created</p>
+                <p className="mt-1 text-base font-bold text-[#172d25]">
                   {formatRelativeTime(scan.created_at)}
                 </p>
               </div>
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-[#e8e7e3] bg-white shadow-[0_7px_28px_rgba(33,34,40,.035)]">
-            <div className="border-b border-[#eeedea] px-6 py-4">
-              <h2 className="text-[15px] font-bold text-[#25262d]">
+          <div className="overflow-hidden rounded-2xl border border-[#dfe6e1] bg-white">
+            <div className="border-b border-[#e1e9e3] px-6 py-4">
+              <h2 className="text-lg font-extrabold tracking-tight text-[#172d25]">
                 Observed findings
               </h2>
             </div>
-            <div className="divide-y divide-[#f0efec]">
+            <div className="divide-y divide-[#e1e9e3]">
               {findings.map((f) => (
                 <Link
                   key={f.id}
                   to={`/orgs/${orgId}/findings/${f.id}`}
-                  className="flex items-center justify-between px-6 py-3.5 hover:bg-[#fbfbfa]"
+                  className="flex items-center justify-between px-6 py-3.5 hover:bg-[#f7faf7]"
                 >
                   <div className="flex items-center gap-3">
                     <SeverityBadge severity={f.severity} />
                     <div>
-                      <p className="text-xs font-bold text-[#2c2d35]">{f.title}</p>
-                      <p className="font-mono text-[11px] text-[#86878d]">
+                      <p className="text-sm font-extrabold text-[#172d25]">
+                        {f.title}
+                      </p>
+                      <p className="font-mono text-xs text-[#50665d]">
                         {f.file_path} · {f.rule_id}
                       </p>
                     </div>
