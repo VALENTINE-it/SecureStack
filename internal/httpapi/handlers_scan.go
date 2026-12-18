@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/securestack/securestack/internal/netguard"
@@ -56,7 +58,12 @@ func (s *Server) handleCreateGitScan(w http.ResponseWriter, r *http.Request) {
 		mapStoreError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, sc)
+	sc = s.dispatchScanImmediately(r.Context(), sc)
+	status := http.StatusAccepted
+	if sc.Status == "completed" {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, sc)
 }
 
 func (s *Server) handleUploadArchiveScan(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +126,50 @@ func (s *Server) handleUploadArchiveScan(w http.ResponseWriter, r *http.Request)
 		mapStoreError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, sc)
+	sc = s.dispatchScanImmediately(r.Context(), sc)
+	status := http.StatusAccepted
+	if sc.Status == "completed" {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, sc)
+}
+
+func (s *Server) dispatchScanImmediately(ctx context.Context, sc store.Scan) store.Scan {
+	if s.scanRunner == nil {
+		return sc
+	}
+	started, err := s.store.StartScanExecution(ctx, sc.OrganizationID, sc.ID, "api-inline")
+	if err != nil || !started {
+		return sc
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.scanRunner.RunScan(context.Background(), store.ClaimedScan{
+			ScanID:         sc.ID,
+			OrganizationID: sc.OrganizationID,
+			ProjectID:      sc.ProjectID,
+		})
+	}()
+
+	waitDur := s.inlineWait
+	if waitDur <= 0 {
+		waitDur = 20 * time.Second
+	}
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+
+	if updated, gerr := s.store.GetScan(context.Background(), sc.OrganizationID, sc.ID); gerr == nil {
+		return updated
+	}
+	return sc
 }
 
 func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request) {
