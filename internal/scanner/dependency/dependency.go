@@ -1,11 +1,15 @@
 package dependency
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +20,19 @@ import (
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
+)
+
+const (
+	// MaxManifestFileBytes caps single manifest/lockfile reads to prevent worker OOM (GAP-M04).
+	MaxManifestFileBytes int64 = 10 * 1024 * 1024 // 10 MiB
+	MaxYAMLNodes               = 250_000
+	MaxYAMLDepth               = 64
+	MaxYAMLAliases             = 100
+)
+
+var (
+	ErrManifestTooLarge = errors.New("manifest file exceeds maximum allowed size")
+	ErrYAMLBomb         = errors.New("YAML exceeds safe node, depth, or alias limit")
 )
 
 // RangeEvent represents a normalized OSV affected version range event.
@@ -183,7 +200,12 @@ func depFingerprint(eco, pkg, filePath, advID string) string {
 }
 
 func parseManifestFile(fullPath, relPosix, baseName string) ([]parsedDep, error) {
-	data, err := os.ReadFile(fullPath)
+	switch baseName {
+	case "go.mod", "go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock", "Pipfile.lock":
+	default:
+		return nil, nil
+	}
+	data, err := readBoundedFile(fullPath, MaxManifestFileBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +229,68 @@ func parseManifestFile(fullPath, relPosix, baseName string) ([]parsedDep, error)
 	default:
 		return nil, nil
 	}
+}
+
+func readBoundedFile(fullPath string, maxBytes int64) ([]byte, error) {
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxBytes {
+		return nil, ErrManifestTooLarge
+	}
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, ErrManifestTooLarge
+	}
+	return data, nil
+}
+
+func decodeSafeYAML(data []byte, dst any) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var root yaml.Node
+	if err := dec.Decode(&root); err != nil {
+		return err
+	}
+	var nodes, aliases int
+	if err := validateYAMLNode(&root, 0, &nodes, &aliases); err != nil {
+		return err
+	}
+	return root.Decode(dst)
+}
+
+func validateYAMLNode(n *yaml.Node, depth int, nodes, aliases *int) error {
+	if n == nil {
+		return nil
+	}
+	if depth > MaxYAMLDepth {
+		return ErrYAMLBomb
+	}
+	*nodes++
+	if *nodes > MaxYAMLNodes {
+		return ErrYAMLBomb
+	}
+	if n.Kind == yaml.AliasNode {
+		*aliases++
+		if *aliases > MaxYAMLAliases {
+			return ErrYAMLBomb
+		}
+	}
+	for _, child := range n.Content {
+		if err := validateYAMLNode(child, depth+1, nodes, aliases); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func parseGoMod(rel string, data []byte) ([]parsedDep, error) {
@@ -318,7 +402,7 @@ func parsePnpmLock(rel string, data []byte) ([]parsedDep, error) {
 	var doc struct {
 		Packages map[string]any `yaml:"packages"`
 	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := decodeSafeYAML(data, &doc); err != nil {
 		return nil, err
 	}
 	var out []parsedDep
@@ -421,42 +505,37 @@ func normalizePyPI(name string) string {
 	return strings.ToLower(strings.ReplaceAll(name, "_", "-"))
 }
 
-// IsVersionAffected evaluates OSV range events using ecosystem version semantics.
+// IsVersionAffected evaluates OSV range events across multi-interval ranges using ecosystem version semantics.
 func IsVersionAffected(ecosystem, installed string, ranges [][]RangeEvent) bool {
 	for _, r := range ranges {
 		var introduced string
-		var fixed string
-		var lastAffected string
+		hasOpen := false
 		for _, ev := range r {
 			if ev.Introduced != "" {
 				introduced = ev.Introduced
+				hasOpen = true
 			}
-			if ev.Fixed != "" {
-				fixed = ev.Fixed
+			if ev.Fixed != "" && hasOpen {
+				if (introduced == "0" || compareVersion(ecosystem, installed, introduced) >= 0) &&
+					compareVersion(ecosystem, installed, ev.Fixed) < 0 {
+					return true
+				}
+				hasOpen = false
+				introduced = ""
 			}
-			if ev.LastEffect != "" {
-				lastAffected = ev.LastEffect
+			if ev.LastEffect != "" && hasOpen {
+				if (introduced == "0" || compareVersion(ecosystem, installed, introduced) >= 0) &&
+					compareVersion(ecosystem, installed, ev.LastEffect) <= 0 {
+					return true
+				}
+				hasOpen = false
+				introduced = ""
 			}
 		}
-		if introduced != "" && introduced != "0" {
-			if compareVersion(ecosystem, installed, introduced) < 0 {
-				continue
-			}
-		}
-		if fixed != "" {
-			if compareVersion(ecosystem, installed, fixed) < 0 {
+		if hasOpen && introduced != "" {
+			if introduced == "0" || compareVersion(ecosystem, installed, introduced) >= 0 {
 				return true
 			}
-			continue
-		}
-		if lastAffected != "" {
-			if compareVersion(ecosystem, installed, lastAffected) <= 0 {
-				return true
-			}
-			continue
-		}
-		if introduced != "" {
-			return true
 		}
 	}
 	return false
@@ -470,7 +549,147 @@ func compareVersion(ecosystem, a, b string) int {
 			return semver.Compare(va, vb)
 		}
 	}
+	if ecosystem == "pypi" {
+		if cmp, ok := comparePEP440(a, b); ok {
+			return cmp
+		}
+	}
 	return compareNumericParts(a, b)
+}
+
+var pep440Re = regexp.MustCompile(`^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:[-._]?(a|alpha|b|beta|c|rc|pre|preview)[-._]?(\d+)?)?(?:\.?(?:post|rev|r)[-._]?(\d+)?)?(?:\.?dev[-._]?(\d+)?)?(?:\+.*)?$`)
+
+type pep440Key struct {
+	epoch   int
+	release []int
+	preRank int // 0 = dev-only, 1 = a, 2 = b, 3 = rc, 4 = final
+	preNum  int
+	postNum int // -1 = no post
+	devNum  int // math.MaxInt = no dev
+}
+
+func parsePEP440(raw string) (pep440Key, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	m := pep440Re.FindStringSubmatch(s)
+	if len(m) == 0 {
+		return pep440Key{}, false
+	}
+	epoch := 0
+	if m[1] != "" {
+		var err error
+		epoch, err = strconv.Atoi(m[1])
+		if err != nil {
+			return pep440Key{}, false
+		}
+	}
+	relParts := strings.Split(m[2], ".")
+	release := make([]int, len(relParts))
+	for i, p := range relParts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return pep440Key{}, false
+		}
+		release[i] = n
+	}
+	for len(release) > 1 && release[len(release)-1] == 0 {
+		release = release[:len(release)-1]
+	}
+
+	preTag := m[3]
+	preNum := 0
+	if m[4] != "" {
+		preNum, _ = strconv.Atoi(m[4])
+	}
+	postNum := -1
+	if strings.Contains(s, "post") || strings.Contains(s, "rev") || regexp.MustCompile(`\br\d+`).MatchString(s) {
+		if m[5] != "" {
+			postNum, _ = strconv.Atoi(m[5])
+		} else if strings.Contains(s, ".post") || strings.Contains(s, "-post") || strings.Contains(s, "_post") {
+			postNum = 0
+		}
+	}
+	devNum := math.MaxInt
+	hasDev := strings.Contains(s, "dev")
+	if hasDev {
+		if m[6] != "" {
+			devNum, _ = strconv.Atoi(m[6])
+		} else {
+			devNum = 0
+		}
+	}
+
+	preRank := 4
+	switch preTag {
+	case "a", "alpha":
+		preRank = 1
+	case "b", "beta":
+		preRank = 2
+	case "c", "rc", "pre", "preview":
+		preRank = 3
+	case "":
+		if postNum == -1 && hasDev {
+			preRank = 0
+		}
+	}
+
+	return pep440Key{
+		epoch:   epoch,
+		release: release,
+		preRank: preRank,
+		preNum:  preNum,
+		postNum: postNum,
+		devNum:  devNum,
+	}, true
+}
+
+func comparePEP440(a, b string) (int, bool) {
+	ka, oka := parsePEP440(a)
+	kb, okb := parsePEP440(b)
+	if !oka || !okb {
+		return 0, false
+	}
+	if ka.epoch != kb.epoch {
+		return cmpInt(ka.epoch, kb.epoch), true
+	}
+	maxLen := len(ka.release)
+	if len(kb.release) > maxLen {
+		maxLen = len(kb.release)
+	}
+	for i := 0; i < maxLen; i++ {
+		va, vb := 0, 0
+		if i < len(ka.release) {
+			va = ka.release[i]
+		}
+		if i < len(kb.release) {
+			vb = kb.release[i]
+		}
+		if va != vb {
+			return cmpInt(va, vb), true
+		}
+	}
+	if ka.preRank != kb.preRank {
+		return cmpInt(ka.preRank, kb.preRank), true
+	}
+	if ka.preNum != kb.preNum {
+		return cmpInt(ka.preNum, kb.preNum), true
+	}
+	if ka.postNum != kb.postNum {
+		return cmpInt(ka.postNum, kb.postNum), true
+	}
+	if ka.devNum != kb.devNum {
+		return cmpInt(ka.devNum, kb.devNum), true
+	}
+	return 0, true
+}
+
+func cmpInt(a, b int) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
 }
 
 func ensureV(v string) string {
