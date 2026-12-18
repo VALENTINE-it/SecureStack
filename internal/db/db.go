@@ -53,3 +53,29 @@ func WithTenantTx(ctx context.Context, pool *pgxpool.Pool, orgID uuid.UUID, fn f
 	}
 	return nil
 }
+
+// WithUserTx runs fn inside a PostgreSQL transaction scoped to userID via
+// transaction-local `set_config('app.current_user_id', ..., true)`.
+func WithUserTx(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID, fn func(pgx.Tx) error) error {
+	if userID == uuid.Nil {
+		return fmt.Errorf("user_id must not be nil")
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin user tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_user_id', $1, true)`, userID.String()); err != nil {
+		return fmt.Errorf("set app.current_user_id: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit user tx: %w", err)
+	}
+	return nil
+}
