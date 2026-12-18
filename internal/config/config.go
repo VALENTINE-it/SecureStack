@@ -1,15 +1,21 @@
 package config
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +40,20 @@ var insecureSecretMarkers = []string{
 	"changeme",
 	"placeholder",
 }
+
+// GitHubAppConfig holds validated GitHub App configuration (Stage A).
+type GitHubAppConfig struct {
+	Enabled       bool
+	AppID         int64
+	AppSlug       string
+	ClientID      string
+	ClientSecret  []byte
+	PrivateKeyPEM []byte
+}
+
+var githubAppSlugRegex = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
+
+const maxGitHubPrivateKeyBytes = 64 * 1024
 
 // Config holds validated runtime configuration for api, worker, and admin binaries.
 type Config struct {
@@ -60,6 +80,7 @@ type Config struct {
 	AuditRetentionDays int
 	WorkerID           string
 	MaxOrgRunningScans int
+	GitHubApp          GitHubAppConfig
 }
 
 // IsDevModeEnv returns true only when SECURESTACK_DEV_MODE is explicitly enabled.
@@ -195,7 +216,125 @@ func Load(allowDevDefaults bool) (Config, error) {
 		return cfg, errors.New("SECURESTACK_OSV_MODE must be online or offline")
 	}
 
+	ghCfg, err := loadGitHubAppConfig(allowDevDefaults)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.GitHubApp = ghCfg
+
 	return cfg, nil
+}
+
+func loadGitHubAppConfig(allowDevDefaults bool) (GitHubAppConfig, error) {
+	enabled := strings.EqualFold(strings.TrimSpace(os.Getenv("SECURESTACK_GITHUB_APP_ENABLED")), "true")
+	if !enabled {
+		return GitHubAppConfig{Enabled: false}, nil
+	}
+
+	appIDRaw := strings.TrimSpace(os.Getenv("SECURESTACK_GITHUB_APP_ID"))
+	appID, err := strconv.ParseInt(appIDRaw, 10, 64)
+	if err != nil || appID <= 0 {
+		return GitHubAppConfig{}, errors.New("SECURESTACK_GITHUB_APP_ID must be a positive integer")
+	}
+
+	appSlug := strings.ToLower(strings.TrimSpace(os.Getenv("SECURESTACK_GITHUB_APP_SLUG")))
+	if !githubAppSlugRegex.MatchString(appSlug) {
+		return GitHubAppConfig{}, errors.New("SECURESTACK_GITHUB_APP_SLUG must be a valid GitHub App slug")
+	}
+
+	clientID := strings.TrimSpace(os.Getenv("SECURESTACK_GITHUB_APP_CLIENT_ID"))
+	if clientID == "" {
+		return GitHubAppConfig{}, errors.New("SECURESTACK_GITHUB_APP_CLIENT_ID is required")
+	}
+
+	clientSecretRaw := strings.TrimSpace(os.Getenv("SECURESTACK_GITHUB_APP_CLIENT_SECRET"))
+	if clientSecretRaw == "" {
+		return GitHubAppConfig{}, errors.New("SECURESTACK_GITHUB_APP_CLIENT_SECRET is required")
+	}
+	clientSecret := decodeSecret(clientSecretRaw)
+	if len(clientSecret) < 16 {
+		return GitHubAppConfig{}, errors.New("SECURESTACK_GITHUB_APP_CLIENT_SECRET must be at least 16 bytes")
+	}
+	if !allowDevDefaults && isInsecureSecret(clientSecret) {
+		return GitHubAppConfig{}, errors.New("SECURESTACK_GITHUB_APP_CLIENT_SECRET uses an insecure development or placeholder secret")
+	}
+
+	pemBytes, err := loadGitHubPrivateKeyPEM()
+	if err != nil {
+		return GitHubAppConfig{}, err
+	}
+	if err := validateRSAPrivateKeyPEM(pemBytes); err != nil {
+		clear(pemBytes)
+		return GitHubAppConfig{}, err
+	}
+
+	return GitHubAppConfig{
+		Enabled:       true,
+		AppID:         appID,
+		AppSlug:       appSlug,
+		ClientID:      clientID,
+		ClientSecret:  clientSecret,
+		PrivateKeyPEM: pemBytes,
+	}, nil
+}
+
+func loadGitHubPrivateKeyPEM() ([]byte, error) {
+	inlineRaw := strings.TrimSpace(os.Getenv("SECURESTACK_GITHUB_APP_PRIVATE_KEY_PEM"))
+	filePath := strings.TrimSpace(os.Getenv("SECURESTACK_GITHUB_APP_PRIVATE_KEY_FILE"))
+	if inlineRaw != "" && filePath != "" {
+		return nil, errors.New("specify only one of SECURESTACK_GITHUB_APP_PRIVATE_KEY_PEM or SECURESTACK_GITHUB_APP_PRIVATE_KEY_FILE")
+	}
+	if inlineRaw != "" {
+		decoded := decodeSecret(inlineRaw)
+		// Normalize literal \n escapes commonly used in env files
+		if bytes.Contains(decoded, []byte(`\n`)) {
+			decoded = bytes.ReplaceAll(decoded, []byte(`\n`), []byte("\n"))
+		}
+		if len(decoded) > maxGitHubPrivateKeyBytes {
+			return nil, errors.New("SECURESTACK_GITHUB_APP_PRIVATE_KEY_PEM exceeds 64 KiB limit")
+		}
+		return decoded, nil
+	}
+	if filePath != "" {
+		f, err := os.Open(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("open SECURESTACK_GITHUB_APP_PRIVATE_KEY_FILE: %w", err)
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, maxGitHubPrivateKeyBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("read SECURESTACK_GITHUB_APP_PRIVATE_KEY_FILE: %w", err)
+		}
+		if len(data) > maxGitHubPrivateKeyBytes {
+			clear(data)
+			return nil, errors.New("SECURESTACK_GITHUB_APP_PRIVATE_KEY_FILE exceeds 64 KiB limit")
+		}
+		return data, nil
+	}
+	return nil, errors.New("SECURESTACK_GITHUB_APP_PRIVATE_KEY_PEM or SECURESTACK_GITHUB_APP_PRIVATE_KEY_FILE is required")
+}
+
+func validateRSAPrivateKeyPEM(pemBytes []byte) error {
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return errors.New("GitHub App private key must be valid PEM")
+	}
+	var rsaKey *rsa.PrivateKey
+	if k, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		rsaKey = k
+	} else if pkcs8, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		k, ok := pkcs8.(*rsa.PrivateKey)
+		if !ok {
+			return errors.New("GitHub App private key must be an RSA key")
+		}
+		rsaKey = k
+	} else {
+		return errors.New("unable to parse GitHub App RSA private key (PKCS#1 or PKCS#8)")
+	}
+	if rsaKey.N.BitLen() < 2048 {
+		return fmt.Errorf("GitHub App RSA key too weak (%d bits; minimum 2048)", rsaKey.N.BitLen())
+	}
+	return nil
 }
 
 func validateDatabaseURL(envName, raw string, allowDevDefaults bool) error {
