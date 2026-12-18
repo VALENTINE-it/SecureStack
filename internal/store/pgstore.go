@@ -1147,6 +1147,36 @@ func (s *PGStore) ClaimNextScan(ctx context.Context, workerID string, maxOrgRunn
 	return &c, nil
 }
 
+func (s *PGStore) StartScanExecution(ctx context.Context, orgID, scanID uuid.UUID, workerID string) (bool, error) {
+	var started bool
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		var id uuid.UUID
+		err := tx.QueryRow(ctx, `
+			UPDATE scans
+			SET status = 'running',
+			    worker_id = $3,
+			    attempt_count = attempt_count + 1,
+			    started_at = COALESCE(started_at, NOW()),
+			    lease_expires_at = NOW() + INTERVAL '2 minutes'
+			WHERE organization_id = $1
+			  AND id = $2
+			  AND status = 'queued'
+			  AND cancel_requested_at IS NULL
+			RETURNING id
+		`, orgID, scanID, workerID).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			started = false
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		started = true
+		return nil
+	})
+	return started, err
+}
+
 func (s *PGStore) FailExhaustedScans(ctx context.Context) (int, error) {
 	rows, err := s.pool.Query(ctx, `SELECT scan_id FROM public.fail_exhausted_scans()`)
 	if err != nil {
