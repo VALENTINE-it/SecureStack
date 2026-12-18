@@ -56,38 +56,52 @@ type memScanFinding struct {
 	Disposition string
 }
 
+type memGitHubInstallState struct {
+	ID         uuid.UUID
+	OrgID      uuid.UUID
+	UserID     uuid.UUID
+	StateHash  string
+	ExpiresAt  time.Time
+	ConsumedAt *time.Time
+	CreatedAt  time.Time
+}
+
 // MemStore is a thread-safe in-memory implementation of Store for fast hermetic tests
 // and optional standalone local execution without PostgreSQL.
 type MemStore struct {
-	mu           sync.RWMutex
-	users        map[uuid.UUID]User
-	refresh      map[string]*memRefreshToken
-	resetTokens  map[string]*memResetToken
-	orgs         map[uuid.UUID]Organization
-	memberships  []memMembership
-	invitations  map[uuid.UUID]*memInvitation
-	projects     map[uuid.UUID]Project
-	scans        map[uuid.UUID]Scan
-	findings     map[uuid.UUID]Finding
-	scanFindings []memScanFinding
-	events       map[uuid.UUID][]FindingEvent
-	audits       []AuditEntry
-	datasetState advisory.DatasetState
-	advisories   map[int64][]dependency.Advisory
+	mu                  sync.RWMutex
+	users               map[uuid.UUID]User
+	refresh             map[string]*memRefreshToken
+	resetTokens         map[string]*memResetToken
+	orgs                map[uuid.UUID]Organization
+	memberships         []memMembership
+	invitations         map[uuid.UUID]*memInvitation
+	projects            map[uuid.UUID]Project
+	scans               map[uuid.UUID]Scan
+	findings            map[uuid.UUID]Finding
+	scanFindings        []memScanFinding
+	events              map[uuid.UUID][]FindingEvent
+	audits              []AuditEntry
+	githubInstallStates map[string]*memGitHubInstallState
+	githubInstalls      map[uuid.UUID]GitHubInstallation
+	datasetState        advisory.DatasetState
+	advisories          map[int64][]dependency.Advisory
 }
 
 func NewMemStore() *MemStore {
 	now := time.Now().UTC()
 	return &MemStore{
-		users:       make(map[uuid.UUID]User),
-		refresh:     make(map[string]*memRefreshToken),
-		resetTokens: make(map[string]*memResetToken),
-		orgs:        make(map[uuid.UUID]Organization),
-		invitations: make(map[uuid.UUID]*memInvitation),
-		projects:    make(map[uuid.UUID]Project),
-		scans:       make(map[uuid.UUID]Scan),
-		findings:    make(map[uuid.UUID]Finding),
-		events:      make(map[uuid.UUID][]FindingEvent),
+		users:               make(map[uuid.UUID]User),
+		refresh:             make(map[string]*memRefreshToken),
+		resetTokens:         make(map[string]*memResetToken),
+		orgs:                make(map[uuid.UUID]Organization),
+		invitations:         make(map[uuid.UUID]*memInvitation),
+		projects:            make(map[uuid.UUID]Project),
+		scans:               make(map[uuid.UUID]Scan),
+		findings:            make(map[uuid.UUID]Finding),
+		events:              make(map[uuid.UUID][]FindingEvent),
+		githubInstallStates: make(map[string]*memGitHubInstallState),
+		githubInstalls:      make(map[uuid.UUID]GitHubInstallation),
 		datasetState: advisory.DatasetState{
 			ActiveVersion:   1,
 			SourceMode:      "online",
@@ -1394,6 +1408,153 @@ func (m *MemStore) GetDashboardSummary(_ context.Context, orgID uuid.UUID, proje
 	return sum, nil
 }
 
+func (m *MemStore) CreateGitHubInstallState(_ context.Context, orgID, userID uuid.UUID, stateHash []byte, expiresAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	if !expiresAt.After(now) {
+		return ErrValidation
+	}
+	k := fmt.Sprintf("%x", stateHash)
+	m.githubInstallStates[k] = &memGitHubInstallState{
+		ID:        uuid.New(),
+		OrgID:     orgID,
+		UserID:    userID,
+		StateHash: k,
+		ExpiresAt: expiresAt,
+		CreatedAt: now,
+	}
+	return nil
+}
+
+func (m *MemStore) ConsumeGitHubInstallState(_ context.Context, orgID, userID uuid.UUID, stateHash []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	st, ok := m.githubInstallStates[fmt.Sprintf("%x", stateHash)]
+	if !ok || st.OrgID != orgID || st.UserID != userID || st.ConsumedAt != nil || !st.ExpiresAt.After(now) {
+		return ErrForbidden
+	}
+	st.ConsumedAt = &now
+	return nil
+}
+
+func (m *MemStore) AssociateGitHubInstallation(_ context.Context, inst GitHubInstallation, audit AuditEntry) (GitHubInstallation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now().UTC()
+	if inst.Permissions == nil {
+		inst.Permissions = map[string]string{}
+	}
+
+	var existingID uuid.UUID
+	for id, cur := range m.githubInstalls {
+		if cur.UninstalledAt == nil && cur.GitHubInstallationID == inst.GitHubInstallationID {
+			if cur.OrganizationID != inst.OrganizationID {
+				return GitHubInstallation{}, ErrConflict
+			}
+			existingID = id
+			break
+		}
+	}
+
+	if existingID != uuid.Nil {
+		cur := m.githubInstalls[existingID]
+		cur.AccountID = inst.AccountID
+		cur.AccountLogin = inst.AccountLogin
+		cur.AccountType = inst.AccountType
+		cur.RepositorySelection = inst.RepositorySelection
+		cur.Permissions = copyStringMap(inst.Permissions)
+		cur.ConnectedByUserID = inst.ConnectedByUserID
+		cur.SuspendedAt = inst.SuspendedAt
+		cur.UpdatedAt = now
+		m.githubInstalls[existingID] = cur
+		if audit.Action != "" {
+			if audit.ResourceID == nil {
+				idCopy := cur.ID
+				audit.ResourceID = &idCopy
+			}
+			m.audits = append(m.audits, audit)
+		}
+		return cur, nil
+	}
+
+	if inst.ID == uuid.Nil {
+		inst.ID = uuid.New()
+	}
+	inst.Permissions = copyStringMap(inst.Permissions)
+	inst.CreatedAt = now
+	inst.UpdatedAt = now
+	m.githubInstalls[inst.ID] = inst
+	if audit.Action != "" {
+		if audit.ResourceID == nil {
+			idCopy := inst.ID
+			audit.ResourceID = &idCopy
+		}
+		m.audits = append(m.audits, audit)
+	}
+	return inst, nil
+}
+
+func (m *MemStore) ListGitHubInstallations(_ context.Context, orgID uuid.UUID, page, perPage int) ([]GitHubInstallation, int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var items []GitHubInstallation
+	for _, cur := range m.githubInstalls {
+		if cur.OrganizationID == orgID && cur.UninstalledAt == nil {
+			cp := cur
+			cp.Permissions = copyStringMap(cur.Permissions)
+			items = append(items, cp)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+	return paginateSlice(items, page, perPage), len(items), nil
+}
+
+func (m *MemStore) GetGitHubInstallation(_ context.Context, orgID, installationID uuid.UUID) (GitHubInstallation, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	cur, ok := m.githubInstalls[installationID]
+	if !ok || cur.OrganizationID != orgID || cur.UninstalledAt != nil {
+		return GitHubInstallation{}, ErrNotFound
+	}
+	cp := cur
+	cp.Permissions = copyStringMap(cur.Permissions)
+	return cp, nil
+}
+
+func (m *MemStore) DeactivateGitHubInstallation(_ context.Context, orgID, installationID uuid.UUID, audit AuditEntry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.githubInstalls[installationID]
+	if !ok || cur.OrganizationID != orgID || cur.UninstalledAt != nil {
+		return ErrNotFound
+	}
+	now := time.Now().UTC()
+	cur.UninstalledAt = &now
+	cur.UpdatedAt = now
+	m.githubInstalls[installationID] = cur
+	if audit.Action != "" {
+		if audit.ResourceID == nil {
+			idCopy := cur.ID
+			audit.ResourceID = &idCopy
+		}
+		m.audits = append(m.audits, audit)
+	}
+	return nil
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
 func (m *MemStore) RecordAudit(_ context.Context, entry AuditEntry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1428,6 +1589,16 @@ func (m *MemStore) PurgeRetention(_ context.Context, softDeleteGrace, tokenReten
 	for k, rt := range m.refresh {
 		if rt.ExpiresAt.Before(tokCutoff) || (rt.RevokedAt != nil && rt.RevokedAt.Before(tokCutoff)) {
 			delete(m.refresh, k)
+		}
+	}
+	for k, st := range m.githubInstallStates {
+		if st.ExpiresAt.Before(tokCutoff) || (st.ConsumedAt != nil && st.ConsumedAt.Before(tokCutoff)) {
+			delete(m.githubInstallStates, k)
+		}
+	}
+	for id, inst := range m.githubInstalls {
+		if inst.UninstalledAt != nil && inst.UninstalledAt.Before(sdCutoff) {
+			delete(m.githubInstalls, id)
 		}
 	}
 	return nil
