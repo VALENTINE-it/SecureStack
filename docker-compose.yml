@@ -40,6 +40,8 @@ services:
       GOTRACEBACK: "none"
     volumes:
       - blob_data:/var/lib/securestack/blobs
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
@@ -61,6 +63,9 @@ services:
       SECURESTACK_ADVISORY_SYNC_DATABASE_URL: ${SECURESTACK_ADVISORY_SYNC_DATABASE_URL:?SECURESTACK_ADVISORY_SYNC_DATABASE_URL is required}
       SECURESTACK_BLOB_DIR: "/var/lib/securestack/blobs"
       SECURESTACK_OSV_MODE: ${SECURESTACK_OSV_MODE:-online}
+      SECURESTACK_OSV_FEED_URL: ${SECURESTACK_OSV_FEED_URL:-}
+      SECURESTACK_OSV_SYNC_INTERVAL: ${SECURESTACK_OSV_SYNC_INTERVAL:-6h}
+      TMPDIR: "/tmp/scans"
       SECURESTACK_CREDENTIAL_KEY: ${SECURESTACK_CREDENTIAL_KEY:?SECURESTACK_CREDENTIAL_KEY is required}
       SECURESTACK_SECRET_PEPPER: ${SECURESTACK_SECRET_PEPPER:?SECURESTACK_SECRET_PEPPER is required}
       GOTRACEBACK: "none"
