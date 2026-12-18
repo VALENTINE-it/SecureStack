@@ -68,37 +68,48 @@ export function CommandSearchModal({
     onClose();
   };
 
+  const hasResults =
+    results.matchedFindings.length > 0 ||
+    results.matchedProjects.length > 0 ||
+    results.matchedScans.length > 0;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-[#10121a]/45 px-4 pt-20"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-[#0d211a]/65 px-4 pt-20"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-[#e8e7e3] bg-white shadow-2xl"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-[#dfe6e1] bg-white text-[#172d25] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 border-b border-[#eeedea] px-4 py-3">
-          <Icon name="search" size={17} className="text-[#86878d]" />
+        <div className="flex items-center gap-3 border-b border-[#e1e9e3] px-4 py-3">
+          <Icon name="search" size={17} className="text-[#50665d]" />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Jump to findings, projects, rule IDs, or scans…"
-            className="w-full bg-transparent text-sm text-[#25262d] outline-none placeholder:text-[#9a9ba1]"
+            className="w-full bg-transparent text-sm text-[#172d25] outline-none placeholder:text-[#638276]"
           />
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-[#e2e1de] px-1.5 py-0.5 font-mono text-[10px] text-[#86878d]"
+            className="rounded border border-[#d9e0dc] px-1.5 py-0.5 font-mono text-xs text-[#50665d] hover:bg-[#f0f5f2]"
           >
             ESC
           </button>
         </div>
 
         <div className="max-h-[420px] overflow-y-auto p-3">
+          {!hasResults && (
+            <p className="px-3 py-6 text-center text-sm text-[#50665d]">
+              No matching findings, projects, or scans found.
+            </p>
+          )}
+
           {results.matchedFindings.length > 0 && (
             <div className="mb-3">
-              <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#9a9ba1]">
+              <p className="px-2 pb-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#50665d]">
                 Findings
               </p>
               {results.matchedFindings.map((f) => (
@@ -106,13 +117,13 @@ export function CommandSearchModal({
                   key={f.id}
                   type="button"
                   onClick={() => go(`/orgs/${orgId}/findings/${f.id}`)}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left hover:bg-[#fafaf8]"
+                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left hover:bg-[#f7faf7]"
                 >
                   <div className="min-w-0 pr-3">
-                    <p className="truncate text-xs font-bold text-[#2c2d35]">
+                    <p className="truncate text-sm font-bold text-[#172d25]">
                       {f.title}
                     </p>
-                    <p className="truncate font-mono text-[11px] text-[#86878d]">
+                    <p className="truncate font-mono text-xs text-[#50665d]">
                       {f.file_path} · {f.rule_id}
                     </p>
                   </div>
@@ -124,7 +135,7 @@ export function CommandSearchModal({
 
           {results.matchedProjects.length > 0 && (
             <div className="mb-3">
-              <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#9a9ba1]">
+              <p className="px-2 pb-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#50665d]">
                 Projects
               </p>
               {results.matchedProjects.map((p) => (
@@ -132,15 +143,15 @@ export function CommandSearchModal({
                   key={p.id}
                   type="button"
                   onClick={() => go(`/orgs/${orgId}/projects/${p.id}`)}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left hover:bg-[#fafaf8]"
+                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left hover:bg-[#f7faf7]"
                 >
                   <div className="flex items-center gap-2.5">
-                    <Icon name="code" size={14} className="text-[#6553d9]" />
-                    <span className="text-xs font-bold text-[#2c2d35]">
+                    <Icon name="code" size={14} className="text-[#245c43]" />
+                    <span className="text-sm font-bold text-[#172d25]">
                       {p.name}
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] text-[#86878d]">
+                  <span className="font-mono text-xs text-[#50665d]">
                     {p.default_branch}
                   </span>
                 </button>
@@ -150,7 +161,7 @@ export function CommandSearchModal({
 
           {results.matchedScans.length > 0 && (
             <div>
-              <p className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#9a9ba1]">
+              <p className="px-2 pb-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#50665d]">
                 Scans
               </p>
               {results.matchedScans.map((s) => (
@@ -158,12 +169,12 @@ export function CommandSearchModal({
                   key={s.id}
                   type="button"
                   onClick={() => go(`/orgs/${orgId}/scans/${s.id}`)}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left hover:bg-[#fafaf8]"
+                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left hover:bg-[#f7faf7]"
                 >
-                  <span className="text-xs font-semibold text-[#2c2d35]">
+                  <span className="text-sm font-semibold text-[#172d25]">
                     {s.project_name} ({s.trigger_type})
                   </span>
-                  <span className="font-mono text-[11px] text-[#86878d]">
+                  <span className="font-mono text-xs text-[#50665d]">
                     {s.status}
                   </span>
                 </button>
