@@ -572,11 +572,13 @@ Preserve the existing React 18 / Tailwind / theme design tokens, sidebar structu
 - **PostgreSQL 16 Integration Tests:** Live RLS isolation verification on `github_installations`, `github_install_states`, `github_repositories`, `project_repository_connections`, `webhook_deliveries`; uniqueness of `uq_github_installations_active_ext_id`; `securestack_webhook_definer` org resolution without weakening `FORCE RLS`; `CreateScan` advisory lock behavior under webhook bursts; `purge_retention_data` cleanup of old `webhook_deliveries` and expired `github_install_states`.
 - **Frontend Vitest + Production Build:** RBAC gating (`viewer`/`member` vs `owner`/`admin`), callback flow error handling, `ProjectDetailPage` connect/disconnect & manual scan, `ScanDetailPage` polling/SHA/error states.
 
-### 12.2 Outstanding Decisions Requiring Review Before Stage A
+### 12.2 Approved Architectural Decisions & Stage Progress
 
-1. **OAuth Verification During Install (Recommended: Required):** Should callbacks lacking a valid GitHub OAuth `code` (e.g., installs started outside SecureStack) be rejected with instructions to initiate from SecureStack Settings? *Recommendation: Yes — strictly require OAuth `code` + `GET /user/installations` + CSRF `state` so no tenant can claim another customer's `installation_id`.*
-2. **Cardinality of Project-to-Repository Connections:** Can multiple SecureStack projects within the **same** organization link to the same GitHub repository (e.g., monorepo tracking different branches), or should `(organization_id, github_repository_id)` be 1:1? *Design above supports multiple projects per org with distinct `tracked_branch`; confirm preferred UX.*
-3. **Default Push-Scan Branch Scope:** Should `auto_scan_on_push` default to `tracked_branch` / repository `default_branch` only (`scan_non_default_branches = false`) to avoid exhausting `maxOrgActive = 3` concurrent scan slots on feature-branch pushes? *Recommendation: Default `false`.*
-4. **Migration Policy for Existing PAT Projects:** When linking an existing `git_url` project that has an encrypted PAT, confirm whether the backend should automatically purge `encrypted_credential` / `credential_nonce` immediately (recommended, zero stale secret retention) vs retaining fallback.
-5. **Webhook Delivery Retention TTL:** Confirm `30 days` for `webhook_deliveries` retention purge in `purge_retention_data` vs aligning with `auditRetentionDays` (`365 days`).
-6. **GitHub.com Only vs GitHub Enterprise Server (GHES):** Confirm Stage 1–F targets `github.com` / `api.github.com` strictly (allowing hard host allowlisting in `SafeHTTPClient`), deferring custom enterprise host support and its SSRF validation requirements to a later phase.
+1. **OAuth during installation (Approved & Implemented in Stage A):** User OAuth authorization during installation is required, and the authenticated GitHub user must be verified against the installation before association.
+2. **Project-to-repository cardinality (Approved for Stage B MVP):** Single GitHub repository per SecureStack project and one project per repository within an organization.
+3. **Default push-scan branch policy (Approved for Stage E):** Scan only the configured tracked branch automatically by default.
+4. **Legacy credential purge (Approved for Stage B):** Purge legacy encrypted Git PAT credentials only after a successful GitHub connection and verified repository access.
+5. **Webhook delivery retention (Approved for Stage E):** Retain full webhook delivery details for `30 days` and minimal deduplication identifiers for at least `90 days`.
+6. **GitHub host scope (Approved & Implemented in Stage A):** Support `github.com` and `api.github.com` only.
+7. **Installation access tokens (Approved for Stage C):** Short-lived installation access tokens scoped strictly to specific repository IDs and minimum read permissions.
+8. **Stage A Status:** Implemented and verified in [GITHUB_INTEGRATION_STAGE_A.md](file:///home/valentine/projects/SecureStack/GITHUB_INTEGRATION_STAGE_A.md). Awaiting review before Stage B.
