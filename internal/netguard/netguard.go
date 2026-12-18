@@ -30,6 +30,16 @@ var (
 
 var branchRefRegex = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,255}$`)
 
+var nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+
+func extractNAT64EmbeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
+	if !addr.Is6() || !nat64WellKnownPrefix.Contains(addr) {
+		return netip.Addr{}, false
+	}
+	b := addr.As16()
+	return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+}
+
 var blockedCIDRs = mustParseCIDRs(
 	"0.0.0.0/8",
 	"10.0.0.0/8",
@@ -160,17 +170,27 @@ func (d *PinnedDialer) DialContext(ctx context.Context, network, addr string) (n
 		return nil, fmt.Errorf("%w: lookup failed", ErrSSRFBlocked)
 	}
 
-	validated := make([]netip.Addr, 0, len(ips))
+	direct := make([]netip.Addr, 0, len(ips))
+	nat64 := make([]netip.Addr, 0, len(ips))
 	for _, entry := range ips {
-		if IsBlockedIP(entry.IP) {
-			return nil, fmt.Errorf("%w: %s", ErrSSRFBlocked, entry.IP.String())
-		}
 		a, ok := netip.AddrFromSlice(entry.IP)
 		if !ok {
 			return nil, ErrSSRFBlocked
 		}
-		validated = append(validated, a.Unmap())
+		a = a.Unmap()
+		if v4, isNAT64 := extractNAT64EmbeddedIPv4(a); isNAT64 {
+			if IsBlockedIP(v4.AsSlice()) {
+				return nil, fmt.Errorf("%w: nat64 %s (%s)", ErrSSRFBlocked, a.String(), v4.String())
+			}
+			nat64 = append(nat64, a)
+			continue
+		}
+		if IsBlockedIP(entry.IP) {
+			return nil, fmt.Errorf("%w: %s", ErrSSRFBlocked, entry.IP.String())
+		}
+		direct = append(direct, a)
 	}
+	validated := append(direct, nat64...)
 
 	dialer := &net.Dialer{Timeout: d.Timeout}
 	var lastErr error
