@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/securestack/securestack/internal/advisory"
 	"github.com/securestack/securestack/internal/auth"
+	"github.com/securestack/securestack/internal/githubapp"
 	"github.com/securestack/securestack/internal/storage"
 	"github.com/securestack/securestack/internal/store"
 	"github.com/securestack/securestack/internal/tenant"
@@ -25,6 +26,7 @@ type Server struct {
 	blobs          storage.BlobStore
 	jwt            *auth.Keyring
 	credCipher     *auth.CredentialCipher
+	githubApp      githubapp.InstallationClient
 	logger         *slog.Logger
 	frontendOrigin string
 	cookieSecure   bool
@@ -52,6 +54,11 @@ func NewServer(
 		maxOrgActive:   3,
 		limiter:        newRateLimiter(),
 	}
+}
+
+// SetGitHubApp configures the GitHub App installation client (Stage A).
+func (s *Server) SetGitHubApp(client githubapp.InstallationClient) {
+	s.githubApp = client
 }
 
 func (s *Server) Handler() http.Handler {
@@ -112,6 +119,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/orgs/{orgId}/findings/{findingId}/comments", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember)(http.HandlerFunc(s.handleAddFindingComment)))
 	mux.Handle("GET /api/v1/orgs/{orgId}/findings/{findingId}/events", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListFindingEvents)))
 	mux.Handle("GET /api/v1/orgs/{orgId}/dashboard/summary", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleDashboardSummary)))
+
+	// GitHub App Installations (Stage A)
+	mux.Handle("POST /api/v1/orgs/{orgId}/integrations/github/installations/start", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(s.limit("gh_install", 10, time.Minute, http.HandlerFunc(s.handleStartGitHubInstallation))))
+	mux.Handle("POST /api/v1/orgs/{orgId}/integrations/github/callback", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(s.limit("gh_install", 10, time.Minute, http.HandlerFunc(s.handleGitHubInstallationCallback))))
+	mux.Handle("GET /api/v1/orgs/{orgId}/integrations/github/installations", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListGitHubInstallations)))
+	mux.Handle("DELETE /api/v1/orgs/{orgId}/integrations/github/installations/{installationId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(s.limit("gh_install", 10, time.Minute, http.HandlerFunc(s.handleDeleteGitHubInstallation))))
 
 	return s.securityHeaders(s.requestLog(mux))
 }
