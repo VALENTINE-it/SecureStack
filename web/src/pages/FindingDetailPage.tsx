@@ -105,40 +105,40 @@ export function FindingDetailPage() {
       <div className="mb-5">
         <Link
           to={`/orgs/${orgId}/findings`}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6150ce] hover:underline"
+          className="inline-flex items-center gap-1.5 text-sm font-bold text-[#276143] hover:underline"
         >
           ← Back to findings
         </Link>
       </div>
 
       {!finding ? (
-        <div className="flex items-center justify-center rounded-2xl border border-[#e8e7e3] bg-white p-10">
+        <div className="flex items-center justify-center rounded-2xl border border-[#dfe6e1] bg-white p-10">
           <PinwheelLoader label="Loading finding…" />
         </div>
       ) : (
         <div className="grid gap-5 lg:grid-cols-[1.45fr_.85fr]">
           <div className="space-y-4">
-            <div className="rounded-2xl border border-[#e8e7e3] bg-white p-6 shadow-[0_7px_28px_rgba(33,34,40,.035)]">
+            <div className="rounded-2xl border border-[#dfe6e1] bg-white p-6">
               <div className="flex flex-wrap items-center gap-2.5">
                 <SeverityBadge severity={finding.severity} />
                 <FindingStatusBadge status={finding.status} />
-                <span className="rounded bg-[#f3f2ef] px-2 py-0.5 font-mono text-[11px] text-[#5e5f66]">
+                <span className="rounded-md bg-[#eef4ef] px-2 py-0.5 font-mono text-xs font-semibold text-[#245c43]">
                   {finding.rule_id}
                 </span>
               </div>
 
-              <h1 className="mt-3 text-xl font-bold tracking-[-0.02em] text-[#202128]">
+              <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-[#172d25]">
                 {finding.title}
               </h1>
-              <p className="mt-2 text-sm leading-relaxed text-[#5e5f66]">
+              <p className="mt-2 text-sm leading-relaxed text-[#50665d]">
                 {finding.description}
               </p>
 
-              <div className="mt-5 rounded-xl border border-[#eeedea] bg-[#fafaf8] p-4">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#86878d]">
+              <div className="mt-5 rounded-xl border border-[#e1e9e3] bg-[#f3f6f3] p-4">
+                <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#50665d]">
                   Location
                 </p>
-                <p className="mt-1 font-mono text-xs text-[#25262d]">
+                <p className="mt-1 font-mono text-xs font-semibold text-[#172d25]">
                   {finding.file_path}
                   {finding.line_start ? `:${finding.line_start}` : ''}
                   {finding.line_end && finding.line_end !== finding.line_start
@@ -149,14 +149,14 @@ export function FindingDetailPage() {
                 {secretMeta && (
                   <div className="mt-4 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#86878d]">
+                      <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#50665d]">
                         Redacted snippet (zero-prefix)
                       </span>
-                      <span className="rounded bg-[#e9f4ef] px-2 py-0.5 font-mono text-[10px] font-bold text-[#368066]">
+                      <span className="rounded-full bg-[#e1f3df] px-2.5 py-0.5 font-mono text-xs font-bold text-[#275630]">
                         {secretMeta.redacted_preview}
                       </span>
                     </div>
-                    <pre className="overflow-x-auto rounded-xl bg-[#252832] p-3.5 font-mono text-xs text-[#e6e7ea]">
+                    <pre className="overflow-x-auto rounded-xl bg-[#142a23] p-3.5 font-mono text-xs text-[#e6f0ea]">
                       {secretMeta.redacted_snippet}
                     </pre>
                   </div>
@@ -165,46 +165,46 @@ export function FindingDetailPage() {
                 {depMeta && (
                   <dl className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
                     <div>
-                      <dt className="text-[#86878d]">Ecosystem</dt>
-                      <dd className="mt-0.5 font-mono font-semibold text-[#25262d]">
+                      <dt className="text-[#50665d]">Ecosystem</dt>
+                      <dd className="mt-0.5 font-mono font-bold text-[#172d25]">
                         {depMeta.ecosystem}
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-[#86878d]">Package</dt>
-                      <dd className="mt-0.5 font-mono font-semibold text-[#25262d]">
+                      <dt className="text-[#50665d]">Package</dt>
+                      <dd className="mt-0.5 font-mono font-bold text-[#172d25]">
                         {depMeta.package_name}
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-[#86878d]">Installed</dt>
-                      <dd className="mt-0.5 font-mono font-semibold text-[#bc4e49]">
+                      <dt className="text-[#50665d]">Installed</dt>
+                      <dd className="mt-0.5 font-mono font-bold text-[#9b342e]">
                         {depMeta.installed_version}
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-[#86878d]">Fixed versions</dt>
-                      <dd className="mt-0.5 font-mono font-semibold text-[#368066]">
+                      <dt className="text-[#50665d]">Fixed versions</dt>
+                      <dd className="mt-0.5 font-mono font-bold text-[#275630]">
                         {depMeta.fixed_versions.length > 0
                           ? depMeta.fixed_versions.join(', ')
                           : 'None published'}
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-[#86878d]">CVSS score</dt>
-                      <dd className="mt-0.5 font-mono font-semibold text-[#25262d]">
+                      <dt className="text-[#50665d]">CVSS score</dt>
+                      <dd className="mt-0.5 font-mono font-bold text-[#172d25]">
                         {depMeta.cvss_score ?? 'N/A'}
                       </dd>
                     </div>
                     {isSafeHttpUrl(depMeta.advisory_url) && (
                       <div>
-                        <dt className="text-[#86878d]">Reference</dt>
+                        <dt className="text-[#50665d]">Reference</dt>
                         <dd className="mt-0.5">
                           <a
                             href={depMeta.advisory_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="font-semibold text-[#6150ce] hover:underline"
+                            className="font-bold text-[#276143] hover:underline"
                           >
                             OSV Advisory ↗
                           </a>
@@ -216,36 +216,36 @@ export function FindingDetailPage() {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-[#e8e7e3] bg-white p-6 shadow-[0_7px_28px_rgba(33,34,40,.035)]">
-              <h2 className="text-[15px] font-bold text-[#25262d]">
+            <div className="rounded-2xl border border-[#dfe6e1] bg-white p-6">
+              <h2 className="text-lg font-extrabold tracking-tight text-[#172d25]">
                 Audit trail & comments
               </h2>
               <div className="mt-4 space-y-3">
                 {events.map((evt) => (
                   <div
                     key={evt.id}
-                    className="rounded-xl border border-[#f0efec] bg-[#fafaf8] px-4 py-3 text-xs"
+                    className="rounded-xl border border-[#e1e9e3] bg-[#f3f6f3] px-4 py-3 text-xs"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-[#34353c]">
+                      <span className="font-bold text-[#172d25]">
                         {evt.actor_name ?? 'System Worker'} ·{' '}
-                        <span className="font-mono text-[#6150ce]">
+                        <span className="font-mono text-[#276143]">
                           {evt.event_type}
                         </span>
                       </span>
-                      <span className="text-[#92939a]">
+                      <span className="text-[#50665d]">
                         {formatRelativeTime(evt.created_at)}
                       </span>
                     </div>
                     {typeof evt.payload.comment === 'string' && (
-                      <p className="mt-1.5 text-[#484950]">
+                      <p className="mt-1.5 text-sm text-[#395349]">
                         {evt.payload.comment}
                       </p>
                     )}
                     {typeof evt.payload.to_status === 'string' && (
-                      <p className="mt-1 text-[#5e5f66]">
+                      <p className="mt-1 text-[#50665d]">
                         Transitioned to{' '}
-                        <span className="font-mono font-semibold">
+                        <span className="font-mono font-bold text-[#172d25]">
                           {evt.payload.to_status}
                         </span>
                         {typeof evt.payload.reason === 'string' &&
@@ -264,11 +264,11 @@ export function FindingDetailPage() {
                     value={comment}
                     onChange={(e) => setComment(e.target.value)}
                     placeholder="Add a triage note or rotation confirmation…"
-                    className="h-9 flex-1 rounded-xl border border-[#deddd9] px-3 text-xs outline-none focus:border-[#6150ce]"
+                    className="min-h-11 flex-1 rounded-lg border border-[#d9e0dc] bg-white px-3 text-sm text-[#172d25] outline-none focus:border-[#47845f]"
                   />
                   <button
                     type="submit"
-                    className="h-9 rounded-xl bg-[#6150ce] px-4 text-xs font-bold text-white hover:bg-[#5745c3]"
+                    className="min-h-11 rounded-lg bg-[#bcef78] px-4 text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d]"
                   >
                     Post
                   </button>
@@ -278,8 +278,8 @@ export function FindingDetailPage() {
           </div>
 
           <div className="space-y-4">
-            <div className="rounded-2xl border border-[#e8e7e3] bg-white p-6 shadow-[0_7px_28px_rgba(33,34,40,.035)]">
-              <h2 className="text-[15px] font-bold text-[#25262d]">
+            <div className="rounded-2xl border border-[#dfe6e1] bg-white p-6">
+              <h2 className="text-lg font-extrabold tracking-tight text-[#172d25]">
                 Triage controls
               </h2>
 
@@ -288,7 +288,7 @@ export function FindingDetailPage() {
                   <div>
                     <label
                       htmlFor="triage-status"
-                      className="block text-xs font-semibold text-[#484950]"
+                      className="block text-sm font-bold text-[#172d25]"
                     >
                       Status
                     </label>
@@ -296,7 +296,7 @@ export function FindingDetailPage() {
                       id="triage-status"
                       value={status}
                       onChange={(e) => setStatus(e.target.value as FindingStatus)}
-                      className="mt-1.5 h-10 w-full rounded-xl border border-[#deddd9] bg-white px-3 text-xs font-semibold text-[#27282f] outline-none focus:border-[#6150ce]"
+                      className="mt-1.5 min-h-11 w-full rounded-lg border border-[#d9e0dc] bg-white px-3 text-sm font-semibold text-[#263b34] outline-none focus:border-[#47845f]"
                     >
                       <option value="open">open</option>
                       <option value="in_progress">in_progress</option>
@@ -309,11 +309,11 @@ export function FindingDetailPage() {
                   <div>
                     <label
                       htmlFor="triage-reason"
-                      className="block text-xs font-semibold text-[#484950]"
+                      className="block text-sm font-bold text-[#172d25]"
                     >
                       Status reason{' '}
                       {(status === 'false_positive' || status === 'ignored') && (
-                        <span className="text-[#bc4e49]">(required)</span>
+                        <span className="text-[#9b342e]">(required)</span>
                       )}
                     </label>
                     <textarea
@@ -322,14 +322,14 @@ export function FindingDetailPage() {
                       value={statusReason}
                       onChange={(e) => setStatusReason(e.target.value)}
                       placeholder="Explain why this finding is suppressed or resolved…"
-                      className="mt-1.5 w-full rounded-xl border border-[#deddd9] p-3 text-xs outline-none focus:border-[#6150ce]"
+                      className="mt-1.5 w-full rounded-lg border border-[#d9e0dc] bg-white p-3 text-sm text-[#172d25] outline-none focus:border-[#47845f]"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="triage-assignee"
-                      className="block text-xs font-semibold text-[#484950]"
+                      className="block text-sm font-bold text-[#172d25]"
                     >
                       Assignee
                     </label>
@@ -337,7 +337,7 @@ export function FindingDetailPage() {
                       id="triage-assignee"
                       value={assignedTo}
                       onChange={(e) => setAssignedTo(e.target.value)}
-                      className="mt-1.5 h-10 w-full rounded-xl border border-[#deddd9] bg-white px-3 text-xs text-[#27282f] outline-none focus:border-[#6150ce]"
+                      className="mt-1.5 min-h-11 w-full rounded-lg border border-[#d9e0dc] bg-white px-3 text-sm font-semibold text-[#263b34] outline-none focus:border-[#47845f]"
                     >
                       <option value="">Unassigned</option>
                       {members.map((m) => (
@@ -351,7 +351,7 @@ export function FindingDetailPage() {
                   {error && (
                     <div
                       role="alert"
-                      className="rounded-xl border border-[#f2c9c7] bg-[#fbe9e8] px-3 py-2 text-xs font-medium text-[#bc4e49]"
+                      className="rounded-xl border border-[#f2c9c7] bg-[#fbe9e8] px-3 py-2 text-xs font-semibold text-[#9b342e]"
                     >
                       {error}
                     </div>
@@ -360,14 +360,14 @@ export function FindingDetailPage() {
                   <button
                     type="submit"
                     disabled={saving}
-                    className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#6150ce] text-xs font-bold text-white shadow-[0_6px_16px_rgba(97,80,206,.25)] hover:bg-[#5745c3] disabled:opacity-60"
+                    className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#bcef78] text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d] disabled:opacity-60"
                   >
-                    <Icon name="check" size={14} />
+                    <Icon name="check" size={15} />
                     {saving ? 'Saving…' : 'Update finding'}
                   </button>
                 </form>
               ) : (
-                <p className="mt-3 rounded-xl bg-[#fafaf8] p-3 text-xs text-[#86878d]">
+                <p className="mt-3 rounded-xl border border-[#e1e9e3] bg-[#f3f6f3] p-3 text-sm text-[#50665d]">
                   Read-only access (`viewer`). Contact a project member or admin to update triage status.
                 </p>
               )}
