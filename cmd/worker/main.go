@@ -70,6 +70,10 @@ func main() {
 			logger.Info("offline OSV dataset imported", "dataset_version", ver)
 		}
 	}
+	if cfg.OSVMode == "online" && cfg.OSVFeedURL != "" {
+		sched := advisory.NewScheduler(advSvc, cfg.OSVFeedURL, cfg.OSVSyncInterval, logger)
+		go sched.Run(ctx)
+	}
 
 	retRunner := retention.NewRunner(st, blobs, st, logger, cfg.ScanRetentionDays, cfg.AuditRetentionDays)
 	go func() {
