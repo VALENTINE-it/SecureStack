@@ -18,6 +18,7 @@ import (
 	"github.com/securestack/securestack/internal/auth"
 	"github.com/securestack/securestack/internal/config"
 	"github.com/securestack/securestack/internal/db"
+	"github.com/securestack/securestack/internal/githubapp"
 	"github.com/securestack/securestack/internal/httpapi"
 	"github.com/securestack/securestack/internal/scanner"
 	"github.com/securestack/securestack/internal/scanner/dependency"
@@ -64,6 +65,22 @@ func main() {
 	}
 
 	srv := httpapi.NewServer(st, blobs, jwtRing, credCipher, logger, cfg.FrontendOrigin, cfg.CookieSecure)
+	if cfg.GitHubApp.Enabled {
+		ghClient, err := githubapp.NewClient(githubapp.ClientConfig{
+			AppID:         cfg.GitHubApp.AppID,
+			AppSlug:       cfg.GitHubApp.AppSlug,
+			ClientID:      cfg.GitHubApp.ClientID,
+			ClientSecret:  cfg.GitHubApp.ClientSecret,
+			PrivateKeyPEM: cfg.GitHubApp.PrivateKeyPEM,
+		})
+		clear(cfg.GitHubApp.PrivateKeyPEM)
+		if err != nil {
+			logger.Error("github app client init failed", "error", err)
+			os.Exit(1)
+		}
+		srv.SetGitHubApp(ghClient)
+		logger.Info("github app integration enabled", "app_id", cfg.GitHubApp.AppID, "app_slug", cfg.GitHubApp.AppSlug)
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           srv.Handler(),
