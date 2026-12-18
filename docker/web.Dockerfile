@@ -3,8 +3,6 @@ WORKDIR /app
 COPY web/package*.json ./
 RUN npm ci
 COPY web/ ./
-ARG VITE_API_MODE=live
-ENV VITE_API_MODE=${VITE_API_MODE}
 RUN npm run build
 
 FROM nginx:1.27-alpine
