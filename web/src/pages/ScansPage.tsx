@@ -10,7 +10,7 @@ import type { Scan } from '../types/api';
 
 export function ScansPage() {
   const { orgId = '' } = useParams<{ orgId: string }>();
-  const { can } = useAuth();
+  const { can, activeOrg } = useAuth();
   const [scans, setScans] = useState<Scan[]>([]);
   const [statusFilter, setStatusFilter] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -34,22 +34,25 @@ export function ScansPage() {
 
   return (
     <AppShell breadcrumb="Scans">
-      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+      <section className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] font-bold tracking-[-0.03em] text-[#202128]">
-            Scan history
+          <p className="mb-2 font-mono text-xs font-medium uppercase tracking-[.14em] text-[#50665d]">
+            {activeOrg?.name ?? 'Organization'} / Workspace
+          </p>
+          <h1 className="text-4xl font-extrabold tracking-[-.055em] text-[#172d25]">
+            Scans
           </h1>
-          <p className="mt-1 text-[13px] text-[#82838a]">
+          <p className="mt-1 text-sm text-[#50665d]">
             Asynchronous Git and archive scans pinned to atomic OSV dataset versions.
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Filter scan status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="h-10 rounded-xl border border-[#deddd9] bg-white px-3 text-xs font-semibold text-[#484950] outline-none"
+            className="min-h-11 rounded-lg border border-[#d9e0dc] bg-white px-3 text-sm font-semibold text-[#263b34] outline-none focus:border-[#47845f]"
           >
             <option value="">All statuses</option>
             <option value="queued">Queued</option>
@@ -63,18 +66,18 @@ export function ScansPage() {
             <button
               type="button"
               onClick={() => setModalOpen(true)}
-              className="flex h-10 items-center gap-2 rounded-xl bg-[#6150ce] px-4 text-xs font-bold text-white shadow-[0_6px_16px_rgba(97,80,206,.25)] hover:bg-[#5745c3]"
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#bcef78] px-4 text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d]"
             >
-              <Icon name="plus" size={14} /> Start new scan
+              <Icon name="plus" size={16} /> Start new scan
             </button>
           )}
         </div>
-      </div>
+      </section>
 
-      <div className="overflow-hidden rounded-2xl border border-[#e8e7e3] bg-white shadow-[0_7px_28px_rgba(33,34,40,.035)]">
+      <div className="overflow-hidden rounded-2xl border border-[#dfe6e1] bg-white">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[740px] text-left">
-            <thead className="border-b border-[#eeedea] bg-[#fafaf8] text-[10px] font-bold uppercase tracking-[0.1em] text-[#a1a2a7]">
+            <thead className="border-b border-[#e1e9e3] bg-[#f3f6f3] text-sm font-bold text-[#395349]">
               <tr>
                 <th className="px-6 py-3">Project</th>
                 <th className="px-4 py-3">Status</th>
@@ -89,39 +92,39 @@ export function ScansPage() {
               {scans.map((scan) => (
                 <tr
                   key={scan.id}
-                  className="border-b border-[#f0efec] last:border-0 hover:bg-[#fbfbfa]"
+                  className="border-b border-[#e1e9e3] last:border-0 hover:bg-[#f7faf7]"
                 >
                   <td className="px-6 py-3.5">
                     <Link
                       to={`/orgs/${orgId}/scans/${scan.id}`}
-                      className="font-bold text-[13px] text-[#2c2d35] hover:text-[#6150ce]"
+                      className="text-sm font-extrabold text-[#172d25] hover:text-[#276143] hover:underline"
                     >
                       {scan.project_name ?? scan.project_id.slice(0, 8)}
                     </Link>
-                    <p className="font-mono text-[10px] text-[#9c9da2]">
+                    <p className="font-mono text-xs text-[#50665d]">
                       {scan.id.slice(0, 12)}
                     </p>
                   </td>
                   <td className="px-4 py-3.5">
                     <ScanStatusBadge status={scan.status} />
                   </td>
-                  <td className="px-4 py-3.5 font-mono text-xs text-[#5e5f66]">
+                  <td className="px-4 py-3.5 font-mono text-xs text-[#395349]">
                     {scan.trigger_type === 'archive_upload'
                       ? 'archive_upload'
                       : `${scan.branch ?? 'main'}${scan.commit_sha ? ` @ ${scan.commit_sha.slice(0, 7)}` : ''}`}
                   </td>
-                  <td className="px-4 py-3.5 font-mono text-xs text-[#5e5f66]">
+                  <td className="px-4 py-3.5 font-mono text-xs text-[#395349]">
                     {scan.advisory_dataset_version
                       ? `v${scan.advisory_dataset_version}`
                       : '—'}
                   </td>
-                  <td className="px-4 py-3.5 text-xs text-[#484950]">
+                  <td className="px-4 py-3.5 text-sm text-[#172d25]">
                     <span className="font-bold">{scan.findings_total_count}</span>{' '}
-                    <span className="text-[#92939a]">
+                    <span className="text-xs text-[#50665d]">
                       (+{scan.findings_new_count} / -{scan.findings_resolved_count})
                     </span>
                   </td>
-                  <td className="px-4 py-3.5 text-xs text-[#898a91]">
+                  <td className="px-4 py-3.5 text-sm text-[#50665d]">
                     {formatRelativeTime(scan.started_at ?? scan.created_at)}
                   </td>
                   <td className="px-5 py-3.5 text-right">
@@ -130,7 +133,7 @@ export function ScansPage() {
                         <button
                           type="button"
                           onClick={() => handleCancel(scan.id)}
-                          className="rounded-lg border border-[#e8c6c4] bg-[#fbe9e8] px-2.5 py-1 text-[11px] font-bold text-[#bc4e49] hover:bg-[#f7d8d6]"
+                          className="rounded-lg border border-[#e8c6c4] bg-[#fbe9e8] px-3 py-1.5 text-xs font-bold text-[#9b342e] hover:bg-[#f7d8d6]"
                         >
                           Cancel
                         </button>
