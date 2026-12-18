@@ -9,7 +9,7 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f7f7f5]">
+      <div className="flex min-h-screen items-center justify-center bg-[#f3f6f3]">
         <PinwheelLoader label="Verifying session…" />
       </div>
     );
@@ -35,13 +35,13 @@ export function OrgRouteSync({ children }: { children: React.ReactNode }) {
   if (orgId && organizations.length > 0 && !organizations.some((o) => o.id === orgId)) {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center p-8 text-center">
-        <p className="font-mono text-xs uppercase tracking-widest text-[#96979c]">
+        <p className="font-mono text-xs uppercase tracking-widest text-[#50665d]">
           404 · Not Found
         </p>
-        <h2 className="mt-2 text-xl font-bold text-[#25262d]">
+        <h2 className="mt-2 text-xl font-extrabold text-[#172d25]">
           Organization unavailable
         </h2>
-        <p className="mt-1 max-w-md text-sm text-[#86878d]">
+        <p className="mt-1 max-w-md text-sm text-[#50665d]">
           This organization does not exist, has been soft-deleted, or you do not have membership access.
         </p>
       </div>
