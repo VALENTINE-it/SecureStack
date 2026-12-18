@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -88,6 +89,9 @@ func TestWorkerProcessScanDecryptsPreservedProjectPAT(t *testing.T) {
 	}
 	if scAfter.ErrorCode == nil || *scAfter.ErrorCode != "GIT_CLONE_FAILED" {
 		t.Fatalf("expected scan to proceed past PAT decryption to GIT_CLONE_FAILED, got code=%v msg=%v", scAfter.ErrorCode, scAfter.ErrorMessage)
+	}
+	if scAfter.ErrorMessage == nil || strings.Contains(*scAfter.ErrorMessage, "127.0.0.1") || strings.Contains(*scAfter.ErrorMessage, "pat_worker") || strings.Contains(*scAfter.ErrorMessage, "ss:") {
+		t.Fatalf("expected sanitized ErrorMessage without proxy/PAT/IP details, got %v", scAfter.ErrorMessage)
 	}
 
 	// Case 2: corrupted/mismatched project ID AAD -> worker must fail closed with CREDENTIAL_ERROR
