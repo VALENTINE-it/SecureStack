@@ -2,6 +2,10 @@ package netguard
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -181,7 +185,22 @@ func (d *PinnedDialer) DialContext(ctx context.Context, network, addr string) (n
 	return nil, lastErr
 }
 
-// SafeHTTPClient returns an HTTP client using PinnedDialer and strict redirect validation.
+type allowedHostRoundTripper struct {
+	base         http.RoundTripper
+	allowedHosts []string
+}
+
+func (rt *allowedHostRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.EqualFold(req.URL.Scheme, "https") {
+		return nil, fmt.Errorf("%w: non-https scheme", ErrRedirectBlocked)
+	}
+	if len(rt.allowedHosts) > 0 && !slices.Contains(rt.allowedHosts, strings.ToLower(req.URL.Hostname())) {
+		return nil, fmt.Errorf("%w: host %s not allowlisted", ErrRedirectBlocked, req.URL.Hostname())
+	}
+	return rt.base.RoundTrip(req)
+}
+
+// SafeHTTPClient returns an HTTP client using PinnedDialer and strict hop-0 & redirect validation.
 func SafeHTTPClient(dialer *PinnedDialer, allowedHosts []string) *http.Client {
 	if dialer == nil {
 		dialer = NewPinnedDialer(nil)
@@ -192,8 +211,14 @@ func SafeHTTPClient(dialer *PinnedDialer, allowedHosts []string) *http.Client {
 		ResponseHeaderTimeout: 30 * time.Second,
 		DisableKeepAlives:     true,
 	}
+	normalized := make([]string, 0, len(allowedHosts))
+	for _, h := range allowedHosts {
+		if trimmed := strings.ToLower(strings.TrimSpace(h)); trimmed != "" {
+			normalized = append(normalized, trimmed)
+		}
+	}
 	return &http.Client{
-		Transport: transport,
+		Transport: &allowedHostRoundTripper{base: transport, allowedHosts: normalized},
 		Timeout:   60 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
@@ -202,7 +227,7 @@ func SafeHTTPClient(dialer *PinnedDialer, allowedHosts []string) *http.Client {
 			if !strings.EqualFold(req.URL.Scheme, "https") {
 				return fmt.Errorf("%w: non-https redirect", ErrRedirectBlocked)
 			}
-			if len(allowedHosts) > 0 && !slices.Contains(allowedHosts, strings.ToLower(req.URL.Hostname())) {
+			if len(normalized) > 0 && !slices.Contains(normalized, strings.ToLower(req.URL.Hostname())) {
 				return fmt.Errorf("%w: host %s not allowlisted", ErrRedirectBlocked, req.URL.Hostname())
 			}
 			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[len(via)-1].URL.Host) {
@@ -214,26 +239,37 @@ func SafeHTTPClient(dialer *PinnedDialer, allowedHosts []string) *http.Client {
 	}
 }
 
-// ConnectProxy is an ephemeral loopback HTTP CONNECT proxy enforcing PinnedDialer and a byte cap
-// for external `git` subprocesses.
+// ConnectProxy is an ephemeral loopback HTTP CONNECT proxy enforcing PinnedDialer,
+// per-scan Proxy-Authorization, and a byte cap for external `git` subprocesses.
 type ConnectProxy struct {
-	listener  net.Listener
-	server    *http.Server
-	dialer    func(ctx context.Context, network, addr string) (net.Conn, error)
-	maxBytes  int64
-	bytesUsed atomic.Int64
+	listener     net.Listener
+	server       *http.Server
+	dialer       func(ctx context.Context, network, addr string) (net.Conn, error)
+	maxBytes     int64
+	bytesUsed    atomic.Int64
+	authToken    string
+	expectedAuth string
 }
 
-// StartConnectProxy launches an in-process CONNECT proxy on 127.0.0.1:<ephemeral>.
+// StartConnectProxy launches an authenticated in-process CONNECT proxy on 127.0.0.1:<ephemeral>.
 func StartConnectProxy(dialer func(ctx context.Context, network, addr string) (net.Conn, error), maxBytes int64) (*ConnectProxy, error) {
+	tokenBuf := make([]byte, 24)
+	if _, err := rand.Read(tokenBuf); err != nil {
+		return nil, fmt.Errorf("generate proxy auth token: %w", err)
+	}
+	token := hex.EncodeToString(tokenBuf)
+	expectedAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("ss:"+token))
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
 	cp := &ConnectProxy{
-		listener: ln,
-		dialer:   dialer,
-		maxBytes: maxBytes,
+		listener:     ln,
+		dialer:       dialer,
+		maxBytes:     maxBytes,
+		authToken:    token,
+		expectedAuth: expectedAuth,
 	}
 	cp.server = &http.Server{
 		Handler:           cp,
@@ -246,7 +282,11 @@ func StartConnectProxy(dialer func(ctx context.Context, network, addr string) (n
 }
 
 func (p *ConnectProxy) URL() string {
-	return "http://" + p.listener.Addr().String()
+	return "http://ss:" + p.authToken + "@" + p.listener.Addr().String()
+}
+
+func (p *ConnectProxy) AuthToken() string {
+	return p.authToken
 }
 
 func (p *ConnectProxy) Close() error {
@@ -256,6 +296,12 @@ func (p *ConnectProxy) Close() error {
 }
 
 func (p *ConnectProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	authHdr := r.Header.Get("Proxy-Authorization")
+	if subtle.ConstantTimeCompare([]byte(authHdr), []byte(p.expectedAuth)) != 1 {
+		w.Header().Set("Proxy-Authenticate", `Basic realm="securestack"`)
+		http.Error(w, "proxy authentication required", http.StatusProxyAuthRequired)
+		return
+	}
 	if r.Method != http.MethodConnect {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
