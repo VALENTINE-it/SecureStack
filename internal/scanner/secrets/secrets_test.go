@@ -146,3 +146,60 @@ func TestLinearTime1MiBSingleLineLatency(t *testing.T) {
 		t.Fatalf("1 MiB scan took too long: %v", elapsed)
 	}
 }
+
+func TestGAPD07_EnvLineBypassSameLinePEMAndDSNPasswordScope(t *testing.T) {
+	sc, err := NewScanner(testPepper())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	awsFake := "AKIA" + "Z9X8W7V6U5T4S3R2"
+	pemBody := "MIIEowIBAAKCAQEA9876543210SAME_LINE_PEM"
+	pemOneLine := "-----BEGIN RSA PRIVATE KEY-----" + pemBody + "-----END RSA PRIVATE KEY-----"
+
+	// 1. os.Getenv fallback with real hardcoded AWS key must NOT be bypassed
+	// 2. Same-line PEM + AWS key must redact BOTH in redacted_snippet
+	// 3. DSN with username 'postgres' and host 'db.example.com' but real password MUST trigger;
+	//    DSN with placeholder password 'changeme' must NOT trigger.
+	src := strings.Join([]string{
+		`const k = os.Getenv("AWS_KEY") || "` + awsFake + `"`,
+		`const both = { key: "` + pemOneLine + `", aws: "` + awsFake + `" }`,
+		`const realDSN = "postgres://postgres:R3alPr0dS3cret99@db.example.com:5432/app"`,
+		`const safeDSN = "postgres://app:changeme@prod.internal:5432/app"`,
+	}, "\n")
+	_ = os.WriteFile(filepath.Join(dir, "app.go"), []byte(src), 0o600)
+
+	findings, err := sc.Scan(context.Background(), scanner.ScanTarget{
+		OrganizationID: uuid.New(),
+		ProjectID:      uuid.New(),
+		ScanID:         uuid.New(),
+		RootDir:        dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sawAWS, sawPEM, sawDSN bool
+	for _, f := range findings {
+		snip, _ := f.Metadata["redacted_snippet"].(string)
+		if strings.Contains(snip, pemBody) || strings.Contains(snip, awsFake) || strings.Contains(snip, "R3alPr0dS3cret99") {
+			t.Fatalf("raw secret leaked in finding %s snippet: %q", f.RuleID, snip)
+		}
+		if f.RuleID == "aws-access-key-id" {
+			sawAWS = true
+		}
+		if f.RuleID == "pem-private-key" {
+			sawPEM = true
+		}
+		if f.RuleID == "db-dsn-password" {
+			sawDSN = true
+		}
+	}
+	if !sawAWS || !sawPEM || !sawDSN {
+		t.Fatalf("expected aws, pem, and real dsn findings; got aws=%v pem=%v dsn=%v (total=%d)", sawAWS, sawPEM, sawDSN, len(findings))
+	}
+	if len(findings) != 3 {
+		t.Fatalf("expected exactly 3 findings (safeDSN suppressed, 1 deduplicated aws finding, 1 pem, 1 realDSN), got %d", len(findings))
+	}
+}
