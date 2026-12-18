@@ -218,10 +218,12 @@ func (s *Scanner) Scan(ctx context.Context, target scanner.ScanTarget) ([]scanne
 func (s *Scanner) scanBytes(orgID, projectID uuid.UUID, relPath string, content []byte) []scanner.RawFinding {
 	var out []scanner.RawFinding
 
-	// 1. Multi-line PEM detection first (collapses to "[REDACTED]")
+	// 1. Multi-line PEM detection first (collapses to "[REDACTED]" and tracks byte spans)
 	pemRule := builtInRules[0]
+	var pemSpans []span
 	if pemRule.FastHint == nil || pemRule.FastHint(content) {
 		for _, loc := range pemRule.Pattern.FindAllIndex(content, -1) {
+			pemSpans = append(pemSpans, span{start: loc[0], end: loc[1]})
 			matchBytes := content[loc[0]:loc[1]]
 			lineStart := 1 + bytes.Count(content[:loc[0]], []byte{'\n'})
 			lineEnd := 1 + bytes.Count(content[:loc[1]], []byte{'\n'})
@@ -247,13 +249,26 @@ func (s *Scanner) scanBytes(orgID, projectID uuid.UUID, relPath string, content 
 	}
 
 	// 2. Single-line scan across remaining rules
-	lines := bytes.Split(content, []byte{'\n'})
-	for idx, rawLine := range lines {
-		lineBytes := bytes.TrimSuffix(rawLine, []byte{'\r'})
-		if len(lineBytes) == 0 {
+	lineNum := 0
+	for offset := 0; offset < len(content); {
+		lineNum++
+		nlRel := bytes.IndexByte(content[offset:], '\n')
+		var lineEndOffset, nextOffset int
+		if nlRel == -1 {
+			lineEndOffset = len(content)
+			nextOffset = len(content)
+		} else {
+			lineEndOffset = offset + nlRel
+			nextOffset = lineEndOffset + 1
+		}
+
+		lineBytes := bytes.TrimSuffix(content[offset:lineEndOffset], []byte{'\r'})
+		lineLen := len(lineBytes)
+		lineOffset := offset
+		offset = nextOffset
+		if lineLen == 0 {
 			continue
 		}
-		lineNum := idx + 1
 
 		type lineMatch struct {
 			rule  ruleDef
@@ -269,12 +284,16 @@ func (s *Scanner) scanBytes(orgID, projectID uuid.UUID, relPath string, content 
 			if rule.FastHint != nil && !rule.FastHint(lineBytes) {
 				continue
 			}
-			if !benignChecked {
-				benign = isBenignLine(lineBytes)
-				benignChecked = true
-			}
-			if benign {
-				break
+			// Only suppress generic high-entropy matches on benign lines (e.g. os.Getenv fallbacks);
+			// explicit provider tokens/DSNs must never be bypassed by benign line context (GAP-D07).
+			if rule.ID == "generic-high-entropy-secret" {
+				if !benignChecked {
+					benign = isBenignLine(lineBytes)
+					benignChecked = true
+				}
+				if benign {
+					continue
+				}
 			}
 			locs := rule.Pattern.FindAllSubmatchIndex(lineBytes, -1)
 			for _, loc := range locs {
@@ -293,6 +312,24 @@ func (s *Scanner) scanBytes(orgID, projectID uuid.UUID, relPath string, content 
 		}
 		if len(matches) == 0 {
 			continue
+		}
+
+		// Merge any PEM spans overlapping this line so same-line PEM + token leaks zero PEM bytes (GAP-D07)
+		lineAbsEnd := lineOffset + lineLen
+		for _, psp := range pemSpans {
+			if psp.end > lineOffset && psp.start < lineAbsEnd {
+				relStart := psp.start - lineOffset
+				if relStart < 0 {
+					relStart = 0
+				}
+				relEnd := psp.end - lineOffset
+				if relEnd > lineLen {
+					relEnd = lineLen
+				}
+				if relEnd > relStart {
+					allSpans = append(allSpans, span{start: relStart, end: relEnd})
+				}
+			}
 		}
 
 		// Redact ALL secret spans on the line BEFORE truncating to 200 runes
@@ -435,6 +472,30 @@ func isBenignLine(line []byte) bool {
 func isBenignMatch(rule ruleDef, secret []byte) bool {
 	s := string(secret)
 	lower := strings.ToLower(s)
+	if rule.ID == "db-dsn-password" {
+		// Scope placeholder checks strictly to the password segment (between ':' and '@')
+		// so usernames like 'postgres' or hostnames like 'db.example.com' do not suppress real credentials (GAP-D07).
+		schemeSep := strings.Index(lower, "://")
+		atIdx := strings.LastIndex(lower, "@")
+		if schemeSep == -1 || atIdx <= schemeSep+3 {
+			return false
+		}
+		userinfo := lower[schemeSep+3 : atIdx]
+		colonIdx := strings.Index(userinfo, ":")
+		if colonIdx == -1 {
+			return true
+		}
+		pass := userinfo[colonIdx+1:]
+		if pass == "password" || pass == "postgres" || pass == "secret" {
+			return true
+		}
+		for _, w := range placeholderWords {
+			if strings.Contains(pass, w) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, w := range placeholderWords {
 		if strings.Contains(lower, w) {
 			return true
@@ -449,12 +510,6 @@ func isBenignMatch(rule ruleDef, secret []byte) bool {
 			return true
 		}
 		if shannonEntropy(secret) < rule.MinEntropy {
-			return true
-		}
-	}
-	if rule.ID == "db-dsn-password" {
-		// Reject DSNs with placeholder passwords like postgres://user:changeme@localhost/db
-		if strings.Contains(lower, ":password@") || strings.Contains(lower, ":postgres@") {
 			return true
 		}
 	}
