@@ -9,7 +9,7 @@ import type { Invitation, Member, Role } from '../types/api';
 
 export function TeamSettingsPage() {
   const { orgId = '' } = useParams<{ orgId: string }>();
-  const { can, user } = useAuth();
+  const { can, user, activeOrg } = useAuth();
 
   const [members, setMembers] = useState<Member[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
@@ -94,50 +94,51 @@ export function TeamSettingsPage() {
   };
 
   return (
-    <AppShell breadcrumb="Team & Access">
-      <div className="mb-6">
-        <h1 className="text-[28px] font-bold tracking-[-0.03em] text-[#202128]">
-          Team & invitations
+    <AppShell breadcrumb="Team">
+      <section className="mb-5">
+        <p className="mb-2 font-mono text-xs font-medium uppercase tracking-[.14em] text-[#50665d]">
+          {activeOrg?.name ?? 'Organization'} / Workspace
+        </p>
+        <h1 className="text-4xl font-extrabold tracking-[-.055em] text-[#172d25]">
+          Team
         </h1>
-        <p className="mt-1 text-[13px] text-[#82838a]">
+        <p className="mt-1 text-sm text-[#50665d]">
           Organization RBAC and out-of-band invitations (no SMTP — invite links are shown once on creation).
         </p>
-      </div>
+      </section>
 
       {error && (
         <div
           role="alert"
-          className="mb-4 rounded-xl border border-[#f2c9c7] bg-[#fbe9e8] px-4 py-3 text-xs font-semibold text-[#bc4e49]"
+          className="mb-4 rounded-xl border border-[#f2c9c7] bg-[#fbe9e8] px-4 py-3 text-sm font-semibold text-[#9b342e]"
         >
           {error}
         </div>
       )}
 
       <div className="grid gap-5 lg:grid-cols-[1.25fr_.95fr]">
-        <div className="overflow-hidden rounded-2xl border border-[#e8e7e3] bg-white shadow-[0_7px_28px_rgba(33,34,40,.035)]">
-          <div className="border-b border-[#eeedea] px-6 py-4">
-            <h2 className="text-[15px] font-bold text-[#25262d]">
+        <div className="overflow-hidden rounded-2xl border border-[#dfe6e1] bg-white">
+          <div className="border-b border-[#e1e9e3] px-6 py-4">
+            <h2 className="text-lg font-extrabold tracking-tight text-[#172d25]">
               Members ({members.length})
             </h2>
           </div>
-          <div className="divide-y divide-[#f0efec]">
+          <div className="divide-y divide-[#e1e9e3]">
             {members.map((m) => (
               <div
                 key={m.user_id}
                 className="flex flex-wrap items-center justify-between gap-3 px-6 py-3.5"
               >
                 <div>
-                  <p className="text-xs font-bold text-[#2c2d35]">
+                  <p className="text-sm font-extrabold text-[#172d25]">
                     {m.full_name}{' '}
                     {m.user_id === user?.id && (
-                      <span className="ml-1 rounded bg-[#edeafc] px-1.5 py-0.5 text-[10px] text-[#5b48cb]">
+                      <span className="ml-1 rounded-full bg-[#e7f0e9] px-2 py-0.5 text-xs font-bold text-[#245c43]">
                         You
                       </span>
                     )}
                   </p>
-                  <p className="font-mono text-[11px] text-[#86878d]">
-                    {m.email}
-                  </p>
+                  <p className="font-mono text-xs text-[#50665d]">{m.email}</p>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -149,7 +150,7 @@ export function TeamSettingsPage() {
                       onChange={(e) =>
                         handleRoleChange(m.user_id, e.target.value as Role)
                       }
-                      className="h-8 rounded-lg border border-[#deddd9] bg-white px-2.5 text-xs font-semibold text-[#484950] disabled:opacity-60"
+                      className="min-h-10 rounded-lg border border-[#d9e0dc] bg-white px-2.5 text-sm font-semibold text-[#263b34] outline-none focus:border-[#47845f] disabled:opacity-60"
                     >
                       {can('owner:assign') && <option value="owner">owner</option>}
                       <option value="admin">admin</option>
@@ -157,7 +158,7 @@ export function TeamSettingsPage() {
                       <option value="viewer">viewer</option>
                     </select>
                   ) : (
-                    <span className="rounded-md bg-[#f3f2ef] px-2.5 py-1 text-xs font-semibold capitalize text-[#484950]">
+                    <span className="rounded-md bg-[#eef4ef] px-2.5 py-1 text-xs font-bold capitalize text-[#395349]">
                       {m.role}
                     </span>
                   )}
@@ -167,10 +168,10 @@ export function TeamSettingsPage() {
                       <button
                         type="button"
                         onClick={() => handleRemoveMember(m.user_id)}
-                        className="rounded-lg p-1.5 text-[#92939a] hover:bg-[#fbe9e8] hover:text-[#bc4e49]"
+                        className="grid size-10 place-items-center rounded-lg text-[#50665d] hover:bg-[#fbe9e8] hover:text-[#9b342e]"
                         aria-label={`Remove ${m.full_name}`}
                       >
-                        <Icon name="trash" size={14} />
+                        <Icon name="trash" size={15} />
                       </button>
                     )}
                 </div>
@@ -181,11 +182,11 @@ export function TeamSettingsPage() {
 
         {can('invite:manage') && (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-[#e8e7e3] bg-white p-6 shadow-[0_7px_28px_rgba(33,34,40,.035)]">
-              <h2 className="text-[15px] font-bold text-[#25262d]">
+            <div className="rounded-2xl border border-[#dfe6e1] bg-white p-6">
+              <h2 className="text-lg font-extrabold tracking-tight text-[#172d25]">
                 Create out-of-band invitation
               </h2>
-              <p className="mt-1 text-xs text-[#86878d]">
+              <p className="mt-1 text-sm text-[#50665d]">
                 Tokens are SHA-256 hashed at rest, expire in 7 days, and are never emailed.
               </p>
 
@@ -195,14 +196,14 @@ export function TeamSettingsPage() {
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
                   placeholder="teammate@company.com"
-                  className="h-9 w-full rounded-xl border border-[#deddd9] px-3 text-xs outline-none focus:border-[#6150ce]"
+                  className="min-h-11 w-full rounded-lg border border-[#d9e0dc] bg-white px-3 text-sm outline-none focus:border-[#47845f]"
                 />
                 <div className="flex gap-2">
                   <select
                     aria-label="Invitation role"
                     value={inviteRole}
                     onChange={(e) => setInviteRole(e.target.value as Role)}
-                    className="h-9 flex-1 rounded-xl border border-[#deddd9] bg-white px-3 text-xs font-semibold text-[#484950]"
+                    className="min-h-11 flex-1 rounded-lg border border-[#d9e0dc] bg-white px-3 text-sm font-semibold text-[#263b34] outline-none focus:border-[#47845f]"
                   >
                     {can('owner:assign') && <option value="owner">owner</option>}
                     <option value="admin">admin</option>
@@ -211,7 +212,7 @@ export function TeamSettingsPage() {
                   </select>
                   <button
                     type="submit"
-                    className="h-9 rounded-xl bg-[#6150ce] px-4 text-xs font-bold text-white hover:bg-[#5745c3]"
+                    className="min-h-11 rounded-lg bg-[#bcef78] px-4 text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d]"
                   >
                     Mint invite link
                   </button>
@@ -219,18 +220,18 @@ export function TeamSettingsPage() {
               </form>
 
               {createdInviteUrl && (
-                <div className="mt-4 rounded-xl border border-[#cde6da] bg-[#e9f4ef] p-3">
-                  <p className="text-[11px] font-bold text-[#368066]">
+                <div className="mt-4 rounded-xl border border-[#9ac2ae] bg-[#e2f3e8] p-3">
+                  <p className="text-xs font-bold text-[#275630]">
                     Share this one-time invite link (shown once):
                   </p>
-                  <div className="mt-1.5 flex items-center gap-2">
-                    <code className="flex-1 truncate rounded bg-white px-2 py-1 font-mono text-[11px] text-[#25262d]">
+                  <div className="mt-2 flex items-center gap-2">
+                    <code className="flex-1 truncate rounded bg-white px-2.5 py-1.5 font-mono text-xs text-[#172d25]">
                       {createdInviteUrl}
                     </code>
                     <button
                       type="button"
                       onClick={handleCopy}
-                      className="flex h-7 items-center gap-1 rounded-lg bg-[#368066] px-2.5 text-[11px] font-bold text-white"
+                      className="flex min-h-9 items-center gap-1 rounded-lg bg-[#19372c] px-3 text-xs font-bold text-white hover:bg-[#2a4e3e]"
                     >
                       <Icon name="copy" size={12} />
                       {copied ? 'Copied' : 'Copy'}
@@ -240,21 +241,21 @@ export function TeamSettingsPage() {
               )}
             </div>
 
-            <div className="overflow-hidden rounded-2xl border border-[#e8e7e3] bg-white shadow-[0_7px_28px_rgba(33,34,40,.035)]">
-              <div className="border-b border-[#eeedea] px-5 py-3.5">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-[#86878d]">
+            <div className="overflow-hidden rounded-2xl border border-[#dfe6e1] bg-white">
+              <div className="border-b border-[#e1e9e3] px-5 py-3.5">
+                <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-[#50665d]">
                   Invitations
                 </h3>
               </div>
-              <div className="divide-y divide-[#f0efec]">
+              <div className="divide-y divide-[#e1e9e3]">
                 {invitations.map((inv) => (
                   <div
                     key={inv.id}
-                    className="flex items-center justify-between px-5 py-3 text-xs"
+                    className="flex items-center justify-between px-5 py-3 text-sm"
                   >
                     <div>
-                      <p className="font-semibold text-[#2c2d35]">{inv.email}</p>
-                      <p className="text-[11px] text-[#86878d]">
+                      <p className="font-bold text-[#172d25]">{inv.email}</p>
+                      <p className="text-xs text-[#50665d]">
                         {inv.role} · {inv.status} · created{' '}
                         {formatRelativeTime(inv.created_at)}
                       </p>
@@ -263,7 +264,7 @@ export function TeamSettingsPage() {
                       <button
                         type="button"
                         onClick={() => handleRevokeInvite(inv.id)}
-                        className="rounded-lg border border-[#e8c6c4] bg-[#fbe9e8] px-2.5 py-1 text-[11px] font-bold text-[#bc4e49]"
+                        className="rounded-lg border border-[#e8c6c4] bg-[#fbe9e8] px-3 py-1 text-xs font-bold text-[#9b342e] hover:bg-[#f7d8d6]"
                       >
                         Revoke
                       </button>
