@@ -66,6 +66,7 @@ type Store interface {
 
 	// Worker Queue & Reconciliation
 	ClaimNextScan(ctx context.Context, workerID string, maxOrgRunning int) (*ClaimedScan, error)
+	StartScanExecution(ctx context.Context, orgID, scanID uuid.UUID, workerID string) (bool, error)
 	FailExhaustedScans(ctx context.Context) (int, error)
 	RenewScanLease(ctx context.Context, orgID, scanID uuid.UUID) (cancelRequested bool, err error)
 	MarkScanCanceled(ctx context.Context, orgID, scanID uuid.UUID) error
