@@ -6,7 +6,7 @@
 .pinwheel {
   --uib-size: 45px;
   --uib-speed: 0.8s;
-  --uib-color: #312f2b;
+  --uib-color: #19372c;
   --uib-line-weight: 4px;
   position: relative;
   display: flex;
@@ -17,7 +17,7 @@
 }
 
 :global(html.dark) .pinwheel {
-  --uib-color: #d8dbe0;
+  --uib-color: #bcef78;
 }
 
 .line {
