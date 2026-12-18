@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type rebindResolver struct {
@@ -211,5 +212,45 @@ func TestConnectProxyRequiresAuthAndEnforcesByteCap(t *testing.T) {
 	received, _ := io.ReadAll(br)
 	if len(received) > 256 {
 		t.Fatalf("expected proxy byte cap <= 256, got %d bytes", len(received))
+	}
+}
+
+type staticResolver struct {
+	ips []net.IPAddr
+}
+
+func (s *staticResolver) LookupIPAddr(_ context.Context, _ string) ([]net.IPAddr, error) {
+	return s.ips, nil
+}
+
+func TestPinnedDialerNAT64DNS64Handling(t *testing.T) {
+	// Malicious NAT64 embedding loopback/metadata/private IPv4 MUST still be blocked with ErrSSRFBlocked.
+	for _, malicious := range []string{
+		"64:ff9b::127.0.0.1",
+		"64:ff9b::169.254.169.254",
+		"64:ff9b::10.0.0.1",
+	} {
+		d := NewPinnedDialer(&staticResolver{ips: []net.IPAddr{
+			{IP: net.ParseIP("20.87.245.0")},
+			{IP: net.ParseIP(malicious)},
+		}})
+		if _, err := d.DialContext(context.Background(), "tcp", "github.com:443"); !errors.Is(err, ErrSSRFBlocked) {
+			t.Fatalf("expected ErrSSRFBlocked for NAT64 private IP %s, got %v", malicious, err)
+		}
+	}
+
+	// Legitimate DNS64 dual-stack response (e.g., public IPv4 + NAT64 public IPv4) passes validation.
+	// Use a short-timeout dial context against localhost? No, use a canceled context after validation
+	// or check that public NAT64 does NOT return ErrSSRFBlocked.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	d := NewPinnedDialer(&staticResolver{ips: []net.IPAddr{
+		{IP: net.ParseIP("20.87.245.0")},
+		{IP: net.ParseIP("64:ff9b::1457:f500")},
+	}})
+	d.Timeout = 50 * time.Millisecond
+	_, err := d.DialContext(ctx, "tcp", "github.com:443")
+	if errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected DNS64 public NAT64 address not to trigger ErrSSRFBlocked, got %v", err)
 	}
 }
