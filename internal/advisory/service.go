@@ -98,6 +98,7 @@ type BundleAdvisory struct {
 type Repository interface {
 	GetDatasetState(ctx context.Context) (DatasetState, error)
 	ReplaceDataset(ctx context.Context, mode, sourceRef, sha256Hex string, advisories []dependency.Advisory, force bool) (int64, error)
+	RecordSyncFailure(ctx context.Context, mode, sourceRef, errMsg string) error
 	CleanupOldGenerations(ctx context.Context, grace time.Duration) error
 }
 
@@ -114,10 +115,22 @@ func NewService(repo Repository) *Service {
 	}
 }
 
+// NewServiceWithClient constructs an advisory Service using a caller-provided HTTP client (e.g. for tests).
+func NewServiceWithClient(repo Repository, client *http.Client) *Service {
+	if client == nil {
+		return NewService(repo)
+	}
+	return &Service{
+		repo:       repo,
+		httpClient: client,
+	}
+}
+
 // ImportOfflineBundle verifies SHA-256 checksum (if provided) and atomically swaps dataset_version.
 func (s *Service) ImportOfflineBundle(ctx context.Context, bundlePath, expectedSHA256 string, force bool) (int64, error) {
 	f, err := os.Open(bundlePath)
 	if err != nil {
+		_ = s.repo.RecordSyncFailure(ctx, "offline", bundlePath, err.Error())
 		return 0, fmt.Errorf("open offline bundle: %w", err)
 	}
 	defer f.Close()
@@ -125,74 +138,93 @@ func (s *Service) ImportOfflineBundle(ctx context.Context, bundlePath, expectedS
 	h := sha256.New()
 	raw, err := io.ReadAll(io.TeeReader(io.LimitReader(f, 256*1024*1024), h))
 	if err != nil {
+		_ = s.repo.RecordSyncFailure(ctx, "offline", bundlePath, err.Error())
 		return 0, fmt.Errorf("read offline bundle: %w", err)
 	}
 	actualSHA := hex.EncodeToString(h.Sum(nil))
 	if expectedSHA256 != "" && !strings.EqualFold(actualSHA, strings.TrimSpace(expectedSHA256)) {
-		return 0, errors.New("offline OSV bundle sha256 mismatch")
+		err := errors.New("offline OSV bundle sha256 mismatch")
+		_ = s.repo.RecordSyncFailure(ctx, "offline", bundlePath, err.Error())
+		return 0, err
 	}
 
-	var bundle OfflineBundle
-	if err := json.Unmarshal(raw, &bundle); err != nil {
-		return 0, fmt.Errorf("decode offline bundle: %w", err)
-	}
-	if len(bundle.Advisories) == 0 {
-		return 0, errors.New("offline bundle contains zero advisories")
+	out, err := parseAndValidateBundle(raw)
+	if err != nil {
+		_ = s.repo.RecordSyncFailure(ctx, "offline", bundlePath, err.Error())
+		return 0, err
 	}
 
-	out := make([]dependency.Advisory, 0, len(bundle.Advisories))
-	for _, ba := range bundle.Advisories {
-		sev, src := dependency.MapCVSSSeverity(ba.CVSSScore, ba.SeverityLabel)
-		out = append(out, dependency.Advisory{
-			AdvisoryID:     ba.AdvisoryID,
-			Ecosystem:      ba.Ecosystem,
-			PackageName:    ba.PackageName,
-			Aliases:        ba.Aliases,
-			Severity:       sev,
-			CVSSScore:      ba.CVSSScore,
-			CVSSVector:     ba.CVSSVector,
-			Summary:        ba.Summary,
-			Details:        ba.Details,
-			AffectedRanges: ba.AffectedRanges,
-			FixedVersions:  ba.FixedVersions,
-			AdvisoryURL:    ba.AdvisoryURL,
-			SeveritySource: src,
-		})
+	ver, err := s.repo.ReplaceDataset(ctx, "offline", bundlePath, actualSHA, out, force)
+	if err != nil {
+		_ = s.repo.RecordSyncFailure(ctx, "offline", bundlePath, err.Error())
+		return 0, err
 	}
-
-	return s.repo.ReplaceDataset(ctx, "offline", bundlePath, actualSHA, out, force)
+	return ver, nil
 }
 
 // FetchOnlineManifest retrieves and validates an online OSV JSON bundle URL via netguard.
 func (s *Service) FetchOnlineManifest(ctx context.Context, feedURL string) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
 	if err != nil {
+		_ = s.repo.RecordSyncFailure(ctx, "online", feedURL, err.Error())
 		return 0, err
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
+		_ = s.repo.RecordSyncFailure(ctx, "online", feedURL, err.Error())
 		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("osv feed returned HTTP %d", resp.StatusCode)
+		err := fmt.Errorf("osv feed returned HTTP %d", resp.StatusCode)
+		_ = s.repo.RecordSyncFailure(ctx, "online", feedURL, err.Error())
+		return 0, err
 	}
 	h := sha256.New()
 	raw, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, 256*1024*1024), h))
 	if err != nil {
+		_ = s.repo.RecordSyncFailure(ctx, "online", feedURL, err.Error())
 		return 0, err
 	}
+	out, err := parseAndValidateBundle(raw)
+	if err != nil {
+		_ = s.repo.RecordSyncFailure(ctx, "online", feedURL, err.Error())
+		return 0, err
+	}
+	ver, err := s.repo.ReplaceDataset(ctx, "online", feedURL, hex.EncodeToString(h.Sum(nil)), out, false)
+	if err != nil {
+		_ = s.repo.RecordSyncFailure(ctx, "online", feedURL, err.Error())
+		return 0, err
+	}
+	return ver, nil
+}
+
+func parseAndValidateBundle(raw []byte) ([]dependency.Advisory, error) {
 	var bundle OfflineBundle
 	if err := json.Unmarshal(raw, &bundle); err != nil {
-		return 0, err
+		return nil, fmt.Errorf("decode osv bundle: %w", err)
+	}
+	if len(bundle.Advisories) == 0 {
+		return nil, errors.New("osv bundle contains zero advisories")
 	}
 	out := make([]dependency.Advisory, 0, len(bundle.Advisories))
-	for _, ba := range bundle.Advisories {
+	for i, ba := range bundle.Advisories {
+		id := strings.TrimSpace(ba.AdvisoryID)
+		eco := strings.ToLower(strings.TrimSpace(ba.Ecosystem))
+		pkg := strings.TrimSpace(ba.PackageName)
+		if id == "" || pkg == "" {
+			return nil, fmt.Errorf("osv bundle entry %d missing advisory_id or package_name", i)
+		}
+		switch eco {
+		case "go", "npm", "pypi":
+		default:
+			return nil, fmt.Errorf("osv bundle entry %d has unsupported ecosystem %q", i, ba.Ecosystem)
+		}
 		sev, src := dependency.MapCVSSSeverity(ba.CVSSScore, ba.SeverityLabel)
 		out = append(out, dependency.Advisory{
-			AdvisoryID:     ba.AdvisoryID,
-			Ecosystem:      ba.Ecosystem,
-			PackageName:    ba.PackageName,
+			AdvisoryID:     id,
+			Ecosystem:      eco,
+			PackageName:    pkg,
 			Aliases:        ba.Aliases,
 			Severity:       sev,
 			CVSSScore:      ba.CVSSScore,
@@ -205,5 +237,5 @@ func (s *Service) FetchOnlineManifest(ctx context.Context, feedURL string) (int6
 			SeveritySource: src,
 		})
 	}
-	return s.repo.ReplaceDataset(ctx, "online", feedURL, hex.EncodeToString(h.Sum(nil)), out, false)
+	return out, nil
 }
