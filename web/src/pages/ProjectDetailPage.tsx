@@ -53,34 +53,34 @@ export function ProjectDetailPage() {
       <div className="mb-5">
         <Link
           to={`/orgs/${orgId}/projects`}
-          className="text-xs font-semibold text-[#6150ce] hover:underline"
+          className="text-sm font-bold text-[#276143] hover:underline"
         >
           ← Back to projects
         </Link>
       </div>
 
       {!project ? (
-        <div className="flex items-center justify-center rounded-2xl border border-[#e8e7e3] bg-white p-10">
+        <div className="flex items-center justify-center rounded-2xl border border-[#dfe6e1] bg-white p-10">
           <PinwheelLoader label="Loading project…" />
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[#e8e7e3] bg-white p-6 shadow-[0_7px_28px_rgba(33,34,40,.035)] sm:flex-row sm:items-center">
+          <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[#dfe6e1] bg-white p-6 sm:flex-row sm:items-center">
             <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-xl font-bold text-[#202128]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-2xl font-extrabold tracking-tight text-[#172d25]">
                   {project.name}
                 </h1>
-                <span className="rounded-md bg-[#f3f2ef] px-2 py-0.5 font-mono text-[11px] text-[#5e5f66]">
+                <span className="rounded-md bg-[#eef4ef] px-2 py-0.5 font-mono text-xs font-semibold text-[#245c43]">
                   {project.source_type}
                 </span>
                 {project.has_repository_token && (
-                  <span className="rounded-md bg-[#e9f4ef] px-2 py-0.5 text-[10px] font-bold text-[#368066]">
+                  <span className="rounded-full bg-[#e1f3df] px-2.5 py-0.5 text-xs font-bold text-[#275630]">
                     Encrypted PAT
                   </span>
                 )}
               </div>
-              <p className="mt-1 font-mono text-xs text-[#86878d]">
+              <p className="mt-1 font-mono text-xs text-[#50665d]">
                 {project.repository_url ?? 'Uploaded archive project'} · Branch:{' '}
                 {project.default_branch}
               </p>
@@ -91,45 +91,45 @@ export function ProjectDetailPage() {
                 <button
                   type="button"
                   onClick={() => setScanOpen(true)}
-                  className="flex h-9 items-center gap-2 rounded-xl bg-[#6150ce] px-4 text-xs font-bold text-white shadow-[0_6px_16px_rgba(97,80,206,.25)] hover:bg-[#5745c3]"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#bcef78] px-4 text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d]"
                 >
-                  <Icon name="plus" size={14} /> Run scan
+                  <Icon name="plus" size={16} /> Run scan
                 </button>
               )}
               {can('project:manage') && (
                 <button
                   type="button"
                   onClick={handleSoftDelete}
-                  className="flex h-9 items-center gap-1.5 rounded-xl border border-[#e8c6c4] bg-[#fbe9e8] px-3 text-xs font-bold text-[#bc4e49] hover:bg-[#f7d8d6]"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-[#e8c6c4] bg-[#fbe9e8] px-3.5 text-sm font-bold text-[#9b342e] hover:bg-[#f7d8d6]"
                   title="Soft-deletes project, purges encrypted PAT immediately, retained 30 days"
                 >
-                  <Icon name="trash" size={14} /> Delete
+                  <Icon name="trash" size={15} /> Delete
                 </button>
               )}
             </div>
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <div className="overflow-hidden rounded-2xl border border-[#e8e7e3] bg-white shadow-[0_7px_28px_rgba(33,34,40,.035)]">
-              <div className="border-b border-[#eeedea] px-5 py-4">
-                <h2 className="text-[15px] font-bold text-[#25262d]">
+            <div className="overflow-hidden rounded-2xl border border-[#dfe6e1] bg-white">
+              <div className="border-b border-[#e1e9e3] px-5 py-4">
+                <h2 className="text-lg font-extrabold tracking-tight text-[#172d25]">
                   Recent scans ({scans.length})
                 </h2>
               </div>
-              <div className="divide-y divide-[#f0efec]">
+              <div className="divide-y divide-[#e1e9e3]">
                 {scans.map((s) => (
                   <Link
                     key={s.id}
                     to={`/orgs/${orgId}/scans/${s.id}`}
-                    className="flex items-center justify-between px-5 py-3.5 hover:bg-[#fbfbfa]"
+                    className="flex items-center justify-between px-5 py-3.5 hover:bg-[#f7faf7]"
                   >
                     <div>
                       <ScanStatusBadge status={s.status} />
-                      <p className="mt-1 font-mono text-[11px] text-[#86878d]">
+                      <p className="mt-1 font-mono text-xs text-[#50665d]">
                         {s.branch ?? 'archive'} · {formatRelativeTime(s.created_at)}
                       </p>
                     </div>
-                    <span className="text-xs font-semibold text-[#484950]">
+                    <span className="text-sm font-bold text-[#172d25]">
                       {s.findings_total_count} findings
                     </span>
                   </Link>
@@ -137,27 +137,27 @@ export function ProjectDetailPage() {
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-2xl border border-[#e8e7e3] bg-white shadow-[0_7px_28px_rgba(33,34,40,.035)]">
-              <div className="border-b border-[#eeedea] px-5 py-4">
-                <h2 className="text-[15px] font-bold text-[#25262d]">
+            <div className="overflow-hidden rounded-2xl border border-[#dfe6e1] bg-white">
+              <div className="border-b border-[#e1e9e3] px-5 py-4">
+                <h2 className="text-lg font-extrabold tracking-tight text-[#172d25]">
                   Findings ({findings.length})
                 </h2>
               </div>
-              <div className="divide-y divide-[#f0efec]">
+              <div className="divide-y divide-[#e1e9e3]">
                 {findings.map((f) => (
                   <Link
                     key={f.id}
                     to={`/orgs/${orgId}/findings/${f.id}`}
-                    className="flex items-center justify-between px-5 py-3.5 hover:bg-[#fbfbfa]"
+                    className="flex items-center justify-between px-5 py-3.5 hover:bg-[#f7faf7]"
                   >
                     <div className="min-w-0 pr-3">
                       <div className="flex items-center gap-2">
                         <SeverityBadge severity={f.severity} />
-                        <span className="truncate text-xs font-bold text-[#2c2d35]">
+                        <span className="truncate text-sm font-extrabold text-[#172d25]">
                           {f.title}
                         </span>
                       </div>
-                      <p className="mt-1 truncate font-mono text-[11px] text-[#86878d]">
+                      <p className="mt-1 truncate font-mono text-xs text-[#50665d]">
                         {f.file_path} · {f.rule_id}
                       </p>
                     </div>
