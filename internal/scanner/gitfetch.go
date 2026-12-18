@@ -68,6 +68,7 @@ func cloneGitRepository(
 	}
 
 	var proxyURL string
+	var proxyAuthToken string
 	if !opts.skipProxy {
 		dialer := netguard.NewPinnedDialer(nil)
 		proxy, perr := netguard.StartConnectProxy(dialer.DialContext, MaxGitPackBytes)
@@ -76,6 +77,7 @@ func cloneGitRepository(
 		}
 		defer proxy.Close()
 		proxyURL = proxy.URL()
+		proxyAuthToken = proxy.AuthToken()
 	}
 
 	// Isolated 0700 HOME & credential directory outside the scanned checkout
@@ -183,6 +185,12 @@ func cloneGitRepository(
 	}
 	if runErr != nil {
 		scrubbed := scrubSecretFromBytes(stderr.Bytes(), token)
+		if proxyAuthToken != "" {
+			scrubbed = scrubSecretFromBytes(scrubbed, []byte(proxyAuthToken))
+		}
+		if proxyURL != "" {
+			scrubbed = scrubSecretFromBytes(scrubbed, []byte(proxyURL))
+		}
 		return "", fmt.Errorf("git clone failed: %s", strings.TrimSpace(string(scrubbed)))
 	}
 
