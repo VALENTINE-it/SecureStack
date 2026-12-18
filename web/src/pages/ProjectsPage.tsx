@@ -15,7 +15,11 @@ function isValidHttpsRepoUrl(raw: string): boolean {
     if (u.port && u.port !== '443') return false;
     if (u.username || u.password) return false;
     // Reject bare IPv4/IPv6/decimal literals
-    if (/^\d+$/.test(u.hostname) || /^\d+\.\d+\.\d+\.\d+$/.test(u.hostname) || u.hostname.startsWith('[')) {
+    if (
+      /^\d+$/.test(u.hostname) ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(u.hostname) ||
+      u.hostname.startsWith('[')
+    ) {
       return false;
     }
     return u.hostname.includes('.');
@@ -26,7 +30,7 @@ function isValidHttpsRepoUrl(raw: string): boolean {
 
 export function ProjectsPage() {
   const { orgId = '' } = useParams<{ orgId: string }>();
-  const { can } = useAuth();
+  const { can, activeOrg } = useAuth();
   const navigate = useNavigate();
 
   const [projects, setProjects] = useState<Project[]>([]);
@@ -107,42 +111,45 @@ export function ProjectsPage() {
 
   return (
     <AppShell breadcrumb="Projects">
-      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+      <section className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] font-bold tracking-[-0.03em] text-[#202128]">
+          <p className="mb-2 font-mono text-xs font-medium uppercase tracking-[.14em] text-[#50665d]">
+            {activeOrg?.name ?? 'Organization'} / Workspace
+          </p>
+          <h1 className="text-4xl font-extrabold tracking-[-.055em] text-[#172d25]">
             Projects
           </h1>
-          <p className="mt-1 text-[13px] text-[#82838a]">
+          <p className="mt-1 text-sm text-[#50665d]">
             Connect Git repositories (write-only AES-256-GCM PATs) or upload source archives.
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Icon
               name="search"
-              size={14}
-              className="pointer-events-none absolute left-3 top-3 text-[#86878d]"
+              size={15}
+              className="pointer-events-none absolute left-3 top-3.5 text-[#50665d]"
             />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter projects…"
-              className="h-10 rounded-xl border border-[#deddd9] bg-white pl-9 pr-3 text-xs outline-none focus:border-[#6150ce]"
+              className="min-h-11 rounded-lg border border-[#d9e0dc] bg-white pl-9 pr-3 text-sm text-[#172d25] outline-none focus:border-[#47845f]"
             />
           </div>
           {can('project:manage') && (
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="flex h-10 items-center gap-2 rounded-xl bg-[#6150ce] px-4 text-xs font-bold text-white shadow-[0_6px_16px_rgba(97,80,206,.25)] hover:bg-[#5745c3]"
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#bcef78] px-4 text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d]"
             >
-              <Icon name="plus" size={14} /> New project
+              <Icon name="plus" size={16} /> New project
             </button>
           )}
         </div>
-      </div>
+      </section>
 
       <div className="grid gap-4 md:grid-cols-2">
         {projects.map((p) => {
@@ -158,21 +165,21 @@ export function ProjectsPage() {
             <Link
               key={p.id}
               to={`/orgs/${orgId}/projects/${p.id}`}
-              className="rounded-2xl border border-[#e8e7e3] bg-white p-5 shadow-[0_7px_28px_rgba(33,34,40,.035)] transition hover:border-[#cfcceb]"
+              className="rounded-2xl border border-[#dfe6e1] bg-white p-5 transition hover:border-[#719586]"
             >
-              <div className="flex items-start justify-between">
+              <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-3">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#edeafc] text-[#5b48cb]">
+                  <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#e7f0e9] text-[#245c43]">
                     <Icon
                       name={p.source_type === 'git_url' ? 'git' : 'upload'}
                       size={17}
                     />
                   </div>
-                  <div>
-                    <h2 className="text-[15px] font-bold text-[#25262d]">
+                  <div className="min-w-0">
+                    <h2 className="text-base font-extrabold text-[#172d25]">
                       {p.name}
                     </h2>
-                    <p className="font-mono text-[11px] text-[#86878d]">
+                    <p className="truncate font-mono text-xs text-[#50665d]">
                       {p.source_type === 'git_url'
                         ? p.repository_url
                         : 'archive_upload'}
@@ -180,24 +187,24 @@ export function ProjectsPage() {
                   </div>
                 </div>
                 {p.has_repository_token && (
-                  <span className="rounded-md bg-[#e9f4ef] px-2 py-0.5 text-[10px] font-bold text-[#368066]">
+                  <span className="shrink-0 rounded-full bg-[#e1f3df] px-2.5 py-0.5 text-xs font-bold text-[#275630]">
                     PAT encrypted
                   </span>
                 )}
               </div>
 
-              <div className="mt-5 flex items-center justify-between border-t border-[#f0efec] pt-3.5 text-xs">
+              <div className="mt-5 flex items-center justify-between border-t border-[#e1e9e3] pt-3.5 text-sm">
                 <div className="flex items-center gap-3">
-                  <span className="font-bold text-[#2c2d35]">
+                  <span className="font-bold text-[#172d25]">
                     {openTotal} open
                   </span>
                   {s.critical > 0 && (
-                    <span className="rounded bg-[#fbe9e8] px-1.5 py-0.5 text-[10px] font-bold text-[#bc4e49]">
+                    <span className="rounded-full bg-[#fbe9e8] px-2 py-0.5 text-xs font-bold text-[#9b342e]">
                       {s.critical} critical
                     </span>
                   )}
                 </div>
-                <span className="text-[#898a91]">
+                <span className="text-xs text-[#50665d]">
                   Last scan: {formatRelativeTime(p.last_scan_at)}
                 </span>
               </div>
@@ -207,16 +214,23 @@ export function ProjectsPage() {
       </div>
 
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#10121a]/45 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[#e8e7e3] bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#25262d]">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d211a]/65 p-4"
+          onClick={() => setCreateOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[#dfe6e1] bg-white p-6 text-[#172d25] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-xl font-extrabold tracking-tight text-[#172d25]">
                 Create project
               </h3>
               <button
                 type="button"
                 onClick={() => setCreateOpen(false)}
-                className="rounded-lg p-1.5 text-[#777982] hover:bg-[#f0efec]"
+                className="grid min-h-11 w-11 shrink-0 place-items-center rounded-lg border border-[#d9e0dc] bg-white text-[#263b34] hover:bg-[#f0f5f2]"
+                aria-label="Close modal"
               >
                 <Icon name="x" size={18} />
               </button>
@@ -224,7 +238,7 @@ export function ProjectsPage() {
 
             <form onSubmit={handleCreate} className="mt-4 space-y-3.5">
               <div>
-                <label className="block text-xs font-semibold text-[#484950]">
+                <label className="block text-sm font-extrabold text-[#172d25]">
                   Project name
                 </label>
                 <input
@@ -232,12 +246,12 @@ export function ProjectsPage() {
                   value={name}
                   onChange={(e) => handleNameChange(e.target.value)}
                   placeholder="Payments API"
-                  className="mt-1 h-9 w-full rounded-xl border border-[#deddd9] px-3 text-xs outline-none focus:border-[#6150ce]"
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#d9e0dc] px-3 text-sm outline-none focus:border-[#47845f]"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#484950]">
+                <label className="block text-sm font-extrabold text-[#172d25]">
                   Slug
                 </label>
                 <input
@@ -245,18 +259,18 @@ export function ProjectsPage() {
                   value={slug}
                   onChange={(e) => setSlug(e.target.value)}
                   placeholder="payments-api"
-                  className="mt-1 h-9 w-full rounded-xl border border-[#deddd9] px-3 font-mono text-xs outline-none focus:border-[#6150ce]"
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#d9e0dc] px-3 font-mono text-sm outline-none focus:border-[#47845f]"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#484950]">
+                <label className="block text-sm font-extrabold text-[#172d25]">
                   Source type
                 </label>
                 <select
                   value={sourceType}
                   onChange={(e) => setSourceType(e.target.value as SourceType)}
-                  className="mt-1 h-9 w-full rounded-xl border border-[#deddd9] bg-white px-3 text-xs outline-none focus:border-[#6150ce]"
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#d9e0dc] bg-white px-3 text-sm font-semibold text-[#263b34] outline-none focus:border-[#47845f]"
                 >
                   <option value="git_url">git_url (HTTPS repository)</option>
                   <option value="archive_upload">
@@ -268,7 +282,7 @@ export function ProjectsPage() {
               {sourceType === 'git_url' && (
                 <>
                   <div>
-                    <label className="block text-xs font-semibold text-[#484950]">
+                    <label className="block text-sm font-extrabold text-[#172d25]">
                       Repository URL (HTTPS :443 only)
                     </label>
                     <input
@@ -276,23 +290,23 @@ export function ProjectsPage() {
                       value={repoUrl}
                       onChange={(e) => setRepoUrl(e.target.value)}
                       placeholder="https://github.com/acme/payments-api.git"
-                      className="mt-1 h-9 w-full rounded-xl border border-[#deddd9] px-3 font-mono text-xs outline-none focus:border-[#6150ce]"
+                      className="mt-1 min-h-11 w-full rounded-lg border border-[#d9e0dc] px-3 font-mono text-sm outline-none focus:border-[#47845f]"
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-xs font-semibold text-[#484950]">
+                      <label className="block text-sm font-extrabold text-[#172d25]">
                         Default branch
                       </label>
                       <input
                         type="text"
                         value={branch}
                         onChange={(e) => setBranch(e.target.value)}
-                        className="mt-1 h-9 w-full rounded-xl border border-[#deddd9] px-3 font-mono text-xs outline-none focus:border-[#6150ce]"
+                        className="mt-1 min-h-11 w-full rounded-lg border border-[#d9e0dc] px-3 font-mono text-sm outline-none focus:border-[#47845f]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-[#484950]">
+                      <label className="block text-sm font-extrabold text-[#172d25]">
                         PAT (write-only)
                       </label>
                       <input
@@ -300,7 +314,7 @@ export function ProjectsPage() {
                         value={pat}
                         onChange={(e) => setPat(e.target.value)}
                         placeholder="Optional token"
-                        className="mt-1 h-9 w-full rounded-xl border border-[#deddd9] px-3 font-mono text-xs outline-none focus:border-[#6150ce]"
+                        className="mt-1 min-h-11 w-full rounded-lg border border-[#d9e0dc] px-3 font-mono text-sm outline-none focus:border-[#47845f]"
                       />
                     </div>
                   </div>
@@ -308,22 +322,22 @@ export function ProjectsPage() {
               )}
 
               {error && (
-                <div className="rounded-xl border border-[#f2c9c7] bg-[#fbe9e8] px-3 py-2 text-xs font-medium text-[#bc4e49]">
+                <div className="rounded-xl border border-[#f2c9c7] bg-[#fbe9e8] px-3 py-2 text-xs font-semibold text-[#9b342e]">
                   {error}
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex justify-end gap-2 border-t border-[#dfe6e1] pt-4">
                 <button
                   type="button"
                   onClick={() => setCreateOpen(false)}
-                  className="h-9 rounded-xl border border-[#deddd9] px-4 text-xs font-semibold text-[#5e5f66]"
+                  className="min-h-11 rounded-lg border border-[#d9e0dc] bg-white px-4 text-sm font-semibold text-[#263b34] hover:bg-[#f0f5f2]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="h-9 rounded-xl bg-[#6150ce] px-4 text-xs font-bold text-white hover:bg-[#5745c3]"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#bcef78] px-4 text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d]"
                 >
                   Create project
                 </button>
