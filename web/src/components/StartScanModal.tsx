@@ -103,19 +103,27 @@ export function StartScanModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#10121a]/45 p-4">
-      <div className="w-full max-w-md rounded-2xl border border-[#e8e7e3] bg-white p-6 shadow-2xl">
-        <div className="flex items-center justify-between">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d211a]/65 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-[#dfe6e1] bg-white p-6 text-[#172d25] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3">
           <div>
-            <h3 className="text-base font-bold text-[#25262d]">Start new scan</h3>
-            <p className="mt-0.5 text-xs text-[#86878d]">
+            <h3 className="text-xl font-extrabold tracking-tight text-[#172d25]">
+              Start new scan
+            </h3>
+            <p className="mt-0.5 text-sm text-[#50665d]">
               Queued asynchronously in isolated ephemeral workspaces
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-[#777982] hover:bg-[#f0efec]"
+            className="grid min-h-11 w-11 shrink-0 place-items-center rounded-lg border border-[#d9e0dc] bg-white text-[#263b34] hover:bg-[#f0f5f2]"
             aria-label="Close modal"
           >
             <Icon name="x" size={18} />
@@ -124,13 +132,13 @@ export function StartScanModal({
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-[#484950]">
+            <label className="block text-sm font-extrabold text-[#172d25]">
               Project
             </label>
             <select
               value={selectedId}
               onChange={(e) => handleProjectChange(e.target.value)}
-              className="mt-1.5 h-10 w-full rounded-xl border border-[#deddd9] bg-white px-3 text-sm text-[#27282f] outline-none focus:border-[#6150ce]"
+              className="mt-1.5 min-h-11 w-full rounded-lg border border-[#d9e0dc] bg-white px-3 text-sm font-semibold text-[#263b34] outline-none focus:border-[#47845f]"
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -142,7 +150,7 @@ export function StartScanModal({
 
           {selectedProject?.source_type === 'git_url' ? (
             <div>
-              <label className="block text-xs font-semibold text-[#484950]">
+              <label className="block text-sm font-extrabold text-[#172d25]">
                 Branch ref
               </label>
               <input
@@ -150,49 +158,49 @@ export function StartScanModal({
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
                 placeholder="main"
-                className="mt-1.5 h-10 w-full rounded-xl border border-[#deddd9] px-3 font-mono text-sm text-[#27282f] outline-none focus:border-[#6150ce]"
+                className="mt-1.5 min-h-11 w-full rounded-lg border border-[#d9e0dc] px-3 font-mono text-sm text-[#172d25] outline-none focus:border-[#47845f]"
               />
-              <p className="mt-1 text-[11px] text-[#86878d]">
+              <p className="mt-1 text-xs text-[#50665d]">
                 Shallow clone via pinned-IP proxy (`submodule.recurse=false`).
               </p>
             </div>
           ) : (
             <div>
-              <label className="block text-xs font-semibold text-[#484950]">
+              <label className="block text-sm font-extrabold text-[#172d25]">
                 Source archive (.zip or .tar.gz)
               </label>
               <input
                 type="file"
                 accept=".zip,.tar.gz,.tgz"
                 onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-                className="mt-1.5 block w-full rounded-xl border border-dashed border-[#d4d3ce] bg-[#fafaf8] p-3 text-xs text-[#5e5f66]"
+                className="mt-1.5 block w-full rounded-xl border border-dashed border-[#d9e0dc] bg-[#f7faf7] p-3 text-xs text-[#395349]"
               />
-              <p className="mt-1 text-[11px] text-[#86878d]">
+              <p className="mt-1 text-xs text-[#50665d]">
                 Max 50 MB compressed · 250 MB uncompressed · stored temporarily via BlobStore.
               </p>
             </div>
           )}
 
           {error && (
-            <div className="rounded-xl border border-[#f2c9c7] bg-[#fbe9e8] px-3 py-2 text-xs font-medium text-[#bc4e49]">
+            <div className="rounded-xl border border-[#f2c9c7] bg-[#fbe9e8] px-3 py-2 text-xs font-semibold text-[#9b342e]">
               {error}
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2 border-t border-[#dfe6e1] pt-4">
             <button
               type="button"
               onClick={onClose}
-              className="h-9 rounded-xl border border-[#deddd9] bg-white px-4 text-xs font-semibold text-[#5e5f66] hover:bg-[#fafaf8]"
+              className="min-h-11 rounded-lg border border-[#d9e0dc] bg-white px-4 text-sm font-semibold text-[#263b34] hover:bg-[#f0f5f2]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || !selectedProject}
-              className="flex h-9 items-center gap-2 rounded-xl bg-[#6150ce] px-4 text-xs font-bold text-white shadow-[0_6px_16px_rgba(97,80,206,.25)] hover:bg-[#5745c3] disabled:opacity-60"
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#bcef78] px-4 text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d] disabled:opacity-60"
             >
-              <Icon name={submitting ? 'clock' : 'plus'} size={14} />
+              <Icon name={submitting ? 'clock' : 'plus'} size={15} />
               {submitting ? 'Queuing…' : 'Queue scan'}
             </button>
           </div>
