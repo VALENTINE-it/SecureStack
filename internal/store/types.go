@@ -212,3 +212,19 @@ type AuditEntry struct {
 	UserAgent      string
 	Metadata       map[string]any
 }
+
+type GitHubInstallation struct {
+	ID                   uuid.UUID         `json:"id"`
+	OrganizationID       uuid.UUID         `json:"organization_id"`
+	GitHubInstallationID int64             `json:"github_installation_id"`
+	AccountID            int64             `json:"account_id"`
+	AccountLogin         string            `json:"account_login"`
+	AccountType          string            `json:"account_type"`
+	RepositorySelection  string            `json:"repository_selection"`
+	Permissions          map[string]string `json:"permissions"`
+	ConnectedByUserID    *uuid.UUID        `json:"connected_by_user_id,omitempty"`
+	SuspendedAt          *time.Time        `json:"suspended_at,omitempty"`
+	UninstalledAt        *time.Time        `json:"-"`
+	CreatedAt            time.Time         `json:"created_at"`
+	UpdatedAt            time.Time         `json:"updated_at"`
+}
