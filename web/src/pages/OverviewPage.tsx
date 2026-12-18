@@ -6,6 +6,7 @@ import { AdvisoryCard } from '../components/AdvisoryCard';
 import { AppShell } from '../components/AppShell';
 import { Icon, type IconName } from '../components/Icons';
 import { KpiCard } from '../components/KpiCard';
+import { RadarIllustration } from '../components/RadarIllustration';
 import { formatRelativeTime } from '../components/SeverityBadge';
 import { StartScanModal } from '../components/StartScanModal';
 import { TrendChart } from '../components/TrendChart';
@@ -25,7 +26,7 @@ const SECURITY_CONTROLS: Array<{
   },
   {
     title: 'Advisory intelligence',
-    detail: 'OSV dataset · fresh',
+    detail: 'OSV dataset · online & offline',
     icon: 'database',
     ready: true,
   },
@@ -41,13 +42,6 @@ const SECURITY_CONTROLS: Array<{
     icon: 'alert',
     ready: false,
   },
-];
-
-const PROJECT_COLORS = [
-  'bg-[#7358e8]',
-  'bg-[#e18d4f]',
-  'bg-[#42a087]',
-  'bg-[#477db6]',
 ];
 
 export function OverviewPage() {
@@ -69,10 +63,12 @@ export function OverviewPage() {
     loadSummary().catch(() => {});
   }, [loadSummary]);
 
-  const activeScansCount =
-    summary?.recent_scans.filter(
-      (s) => s.status === 'queued' || s.status === 'running',
-    ).length ?? 0;
+  const recentScans = summary?.recent_scans ?? [];
+  const topAffectedProjects = summary?.top_affected_projects ?? [];
+
+  const activeScansCount = recentScans.filter(
+    (s) => s.status === 'queued' || s.status === 'running',
+  ).length;
 
   const riskScore = summary
     ? Math.max(
@@ -81,76 +77,102 @@ export function OverviewPage() {
           summary.open_by_severity.critical * 5 -
           summary.open_by_severity.high * 2,
       )
-    : 72;
+    : null;
 
   return (
     <AppShell
       breadcrumb="Overview"
       openFindingsCount={summary?.open_findings_total}
     >
-      <section className="mb-7 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
-        <div>
-          <div className="mb-2 flex items-center gap-2.5">
-            <span className="rounded-md bg-[#e9f4ef] px-2 py-1 text-[10px] font-bold uppercase tracking-[0.1em] text-[#368066]">
-              Protected
-            </span>
-            <span className="text-[11px] font-medium text-[#96979d]">
-              Last checked{' '}
-              {formatRelativeTime(summary?.recent_scans[0]?.completed_at ?? null)}
-            </span>
-          </div>
-          <h1 className="text-[30px] font-bold tracking-[-0.03em] text-[#202128]">
+      <section className="relative isolate mb-5 overflow-hidden rounded-2xl bg-[#19372c] px-5 py-6 text-white sm:px-8 sm:py-7">
+        <RadarIllustration />
+        <div className="relative max-w-lg">
+          <p className="mb-3 flex items-center gap-2 font-mono text-xs font-medium uppercase tracking-[.15em] text-[#c4edac]">
+            <span className="size-2 rounded-full bg-[#bcef78]" />
+            Application security
+          </p>
+          <h1 className="text-[clamp(2rem,4.1vw,3.35rem)] font-extrabold leading-[1.08] tracking-[-.065em]">
             Security overview
           </h1>
-          <p className="mt-1 text-[13px] text-[#82838a]">
-            Monitor vulnerabilities, secrets, and security posture across your organization.
+          <p className="mt-3 max-w-[33ch] text-sm leading-6 text-[#e0eee5] sm:max-w-[46ch]">
+            Track vulnerable dependencies, exposed secrets, and scan activity
+            across your projects. Last checked{' '}
+            {formatRelativeTime(recentScans[0]?.completed_at ?? null)}.
           </p>
+          <div className="mt-5 flex flex-wrap gap-2">
+            {can('scan:trigger') && (
+              <button
+                type="button"
+                onClick={() => setScanModalOpen(true)}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[#bcef78] px-4 text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d]"
+              >
+                <Icon name="plus" size={17} />
+                Start new scan
+              </button>
+            )}
+            {can('project:manage') && (
+              <button
+                type="button"
+                onClick={() => navigate(`/orgs/${orgId}/projects`)}
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[#6b937d] bg-[#19372c] px-4 text-sm font-extrabold text-white transition hover:bg-[#2a4e3e]"
+              >
+                <Icon name="code" size={17} />
+                Add project
+              </button>
+            )}
+          </div>
         </div>
-
-        {can('scan:trigger') && (
-          <button
-            type="button"
-            onClick={() => setScanModalOpen(true)}
-            className="flex h-10 items-center justify-center gap-2 rounded-xl bg-[#6150ce] px-4 text-[12px] font-bold text-white shadow-[0_6px_16px_rgba(97,80,206,.25)] transition hover:bg-[#5745c3]"
-          >
-            <Icon name="plus" size={15} />
-            Start new scan
-          </button>
-        )}
       </section>
 
-      <section className="grid grid-cols-2 gap-3.5 xl:grid-cols-4">
+      <section
+        aria-label="Workspace metrics"
+        className="grid grid-cols-2 gap-3 md:grid-cols-4"
+      >
         <KpiCard
           label="Open findings"
           value={summary?.open_findings_total ?? 0}
-          hint={`across ${summary?.top_affected_projects.length ?? 0} projects`}
-          accent="bg-[#f2eefa] text-[#6a52d5]"
+          hint={`Across ${topAffectedProjects.length} projects`}
+          accent="bg-[#e7f0e9] text-[#245c43]"
           icon="alert"
+          onClick={() => navigate(`/orgs/${orgId}/findings`)}
         />
         <KpiCard
           label="Critical"
           value={summary?.open_by_severity.critical ?? 0}
-          hint="needs attention"
-          accent="bg-[#fbeceb] text-[#c04f4a]"
+          hint={
+            (summary?.open_by_severity.critical ?? 0) > 0
+              ? 'Needs attention'
+              : 'No critical findings'
+          }
+          accent="bg-[#fbe9e7] text-[#9b342e]"
           icon="shield"
+          onClick={() => navigate(`/orgs/${orgId}/findings?severity=critical`)}
         />
         <KpiCard
           label="Active scans"
           value={activeScansCount}
-          hint="processing now"
-          accent="bg-[#eaf2f8] text-[#477da7]"
+          hint={activeScansCount > 0 ? 'Processing now' : 'No scans running'}
+          accent="bg-[#e6eef8] text-[#2b5382]"
           icon="activity"
+          onClick={() => navigate(`/orgs/${orgId}/scans`)}
         />
         <KpiCard
           label="Risk score"
-          value={riskScore}
-          hint={riskScore >= 70 ? '/ 100 · Good' : '/ 100 · Needs triage'}
-          accent="bg-[#e9f5ef] text-[#37846b]"
+          value={riskScore ?? '—'}
+          hint={
+            riskScore === null
+              ? 'Loading…'
+              : riskScore >= 70
+                ? '/ 100 · Good'
+                : '/ 100 · Needs triage'
+          }
+          accent="bg-[#edf4df] text-[#405b2c]"
           icon="check"
+          onClick={() => navigate(`/orgs/${orgId}/projects`)}
         />
       </section>
 
-      <section className="mt-4 grid gap-4 xl:grid-cols-[1.45fr_.8fr]">
+      <section className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)]">
         <TrendChart
           points={summary?.trend ?? []}
           days={days}
@@ -164,13 +186,16 @@ export function OverviewPage() {
               info: 0,
             }
           }
+          onSelectSeverity={(sev) =>
+            navigate(`/orgs/${orgId}/findings?severity=${sev}`)
+          }
         />
 
         <AdvisoryCard
           advisory={
             summary?.advisory_intelligence ?? {
-              freshness_status: 'fresh',
-              active_version: 12,
+              freshness_status: 'missing',
+              active_version: 0,
               source_mode: 'online',
               last_synced_at: null,
               advisory_count: 0,
@@ -180,134 +205,130 @@ export function OverviewPage() {
         />
       </section>
 
-      <section className="mt-4 grid gap-4 xl:grid-cols-[1.35fr_.9fr]">
-        <div className="overflow-hidden rounded-2xl border border-[#e8e7e3] bg-white shadow-[0_7px_28px_rgba(33,34,40,.035)]">
+      <section className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)]">
+        <div className="overflow-hidden rounded-2xl border border-[#dfe6e1] bg-white">
           <div className="flex items-center justify-between px-5 py-4 sm:px-6">
             <div>
-              <h2 className="text-[15px] font-bold text-[#303139]">
+              <h2 className="text-lg font-extrabold tracking-tight text-[#172d25]">
                 Projects at risk
               </h2>
-              <p className="mt-0.5 text-[11px] text-[#96979c]">
-                Sorted by open finding severity
+              <p className="mt-1 text-sm text-[#50665d]">
+                Ranked by critical and open findings
               </p>
             </div>
             <Link
               to={`/orgs/${orgId}/projects`}
-              className="flex items-center gap-1 text-[11px] font-bold text-[#6652d0] hover:underline"
+              className="flex min-h-11 shrink-0 items-center gap-1 pl-2 text-sm font-extrabold text-[#276143] hover:underline"
             >
               View all <Icon name="arrow" size={12} />
             </Link>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[540px] text-left">
-              <thead className="border-y border-[#eeedea] bg-[#fafaf8] text-[10px] font-bold uppercase tracking-[0.1em] text-[#a1a2a7]">
+            <table className="w-full text-left">
+              <thead className="border-y border-[#e1e9e3] bg-[#f3f6f3] text-sm font-bold text-[#395349]">
                 <tr>
-                  <th className="px-6 py-2.5">Project</th>
-                  <th className="px-3 py-2.5">Findings</th>
-                  <th className="px-3 py-2.5">Critical</th>
-                  <th className="px-3 py-2.5">Last scan</th>
-                  <th className="w-10" />
+                  <th className="px-4 py-2.5 sm:px-6">Project</th>
+                  <th className="px-2 py-2.5 sm:px-3">Open</th>
+                  <th className="px-2 py-2.5 sm:px-3">Critical</th>
+                  <th className="hidden px-3 py-2.5 sm:table-cell">Last scan</th>
                 </tr>
               </thead>
               <tbody>
-                {(summary?.top_affected_projects ?? []).map((proj, idx) => (
+                {topAffectedProjects.map((proj) => (
                   <tr
                     key={proj.project_id}
                     onClick={() =>
                       navigate(`/orgs/${orgId}/projects/${proj.project_id}`)
                     }
-                    className="cursor-pointer border-b border-[#f0efec] last:border-0 hover:bg-[#fbfbfa]"
+                    className="cursor-pointer border-b border-[#e1e9e3] last:border-0 hover:bg-[#f7faf7]"
                   >
-                    <td className="px-6 py-3.5">
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`flex h-7 w-7 items-center justify-center rounded-lg ${
-                            PROJECT_COLORS[idx % PROJECT_COLORS.length]
-                          } text-white`}
-                        >
-                          <Icon name="code" size={13} />
+                    <td className="px-4 py-2 sm:px-6">
+                      <div className="flex items-center gap-2.5">
+                        <span className="hidden size-8 shrink-0 items-center justify-center rounded-lg bg-[#e7f0e9] text-[#245c43] sm:flex">
+                          <Icon name="code" size={15} />
                         </span>
-                        <div>
-                          <p className="text-[12px] font-bold text-[#3a3b43]">
+                        <div className="min-w-0">
+                          <p className="text-sm font-extrabold text-[#172d25]">
                             {proj.project_name}
                           </p>
-                          <p className="mt-0.5 font-mono text-[10px] text-[#9c9da2]">
+                          <p className="font-mono text-xs text-[#50665d]">
                             {proj.branch ?? 'archive'}
                           </p>
                         </div>
                       </div>
                     </td>
-                    <td className="px-3 py-3.5 text-[12px] font-bold text-[#5e5f66]">
+                    <td className="px-2 py-2.5 text-sm font-bold text-[#172d25] sm:px-3">
                       {proj.open_total}
                     </td>
-                    <td className="px-3 py-3.5">
+                    <td className="px-2 py-2.5 sm:px-3">
                       <span
-                        className={`inline-flex min-w-6 justify-center rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                        className={`inline-flex min-w-6 justify-center rounded-md px-1.5 py-1 text-sm font-bold ${
                           proj.critical_count > 0
-                            ? 'bg-[#fbe9e8] text-[#bc4e49]'
-                            : 'bg-[#edf3f0] text-[#518372]'
+                            ? 'bg-[#fbe9e8] text-[#9b342e]'
+                            : 'bg-[#edf3f0] text-[#31614f]'
                         }`}
                       >
                         {proj.critical_count}
                       </span>
                     </td>
-                    <td className="px-3 py-3.5 text-[11px] text-[#898a91]">
+                    <td className="hidden px-3 py-2.5 text-sm text-[#50665d] sm:table-cell">
                       {formatRelativeTime(proj.last_scan_at)}
-                    </td>
-                    <td className="pr-5 text-[#a0a1a5]">
-                      <Icon name="more" size={14} />
                     </td>
                   </tr>
                 ))}
+                {topAffectedProjects.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="p-4 text-sm text-[#50665d]">
+                      No projects have open findings.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </div>
 
-        <div className="rounded-2xl border border-[#e8e7e3] bg-white p-5 shadow-[0_7px_28px_rgba(33,34,40,.035)] sm:p-6">
-          <div className="flex items-start justify-between">
+        <div className="rounded-2xl border border-[#dfe6e1] bg-white p-4 sm:p-6">
+          <div className="flex items-start justify-between gap-2">
             <div>
-              <h2 className="text-[15px] font-bold text-[#303139]">
+              <h2 className="text-lg font-extrabold tracking-tight text-[#172d25]">
                 Security controls
               </h2>
-              <p className="mt-0.5 text-[11px] text-[#96979c]">
-                Architecture readiness · v1.1
+              <p className="mt-1 text-sm text-[#50665d]">
+                Architecture decisions · v1.1
               </p>
             </div>
-            <span className="rounded-full bg-[#eef4f1] px-2.5 py-1 text-[10px] font-bold text-[#46816e]">
+            <span className="shrink-0 rounded-full bg-[#eef4f1] px-2.5 py-1 text-xs font-bold text-[#315b49]">
               3 / 4 ready
             </span>
           </div>
 
-          <div className="mt-5 space-y-1">
+          <div className="mt-3 divide-y divide-[#e1e9e3]">
             {SECURITY_CONTROLS.map((ctrl) => (
-              <div
-                key={ctrl.title}
-                className="flex items-center gap-3 rounded-xl p-2.5 hover:bg-[#fafaf8]"
-              >
+              <div key={ctrl.title} className="flex items-center gap-3 py-2.5">
                 <div
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] ${
+                  className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${
                     ctrl.ready
-                      ? 'bg-[#edeaf9] text-[#6755ca]'
-                      : 'bg-[#f7eee3] text-[#b8793e]'
+                      ? 'bg-[#e7f0e9] text-[#245c43]'
+                      : 'bg-[#f7eee3] text-[#80501d]'
                   }`}
                 >
                   <Icon name={ctrl.icon} size={15} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-[12px] font-bold text-[#484950]">
+                  <p className="text-sm font-extrabold text-[#172d25]">
                     {ctrl.title}
                   </p>
-                  <p className="mt-0.5 truncate text-[11px] text-[#97989d]">
+                  <p className="truncate text-sm text-[#50665d]">
                     {ctrl.detail}
                   </p>
                 </div>
                 <div
-                  className={`flex h-5 w-5 items-center justify-center rounded-full ${
+                  className={`flex size-5 shrink-0 items-center justify-center rounded-full ${
                     ctrl.ready
-                      ? 'bg-[#e7f3ed] text-[#388167]'
-                      : 'bg-[#f8ede2] text-[#b9793d]'
+                      ? 'bg-[#e7f3ed] text-[#275b45]'
+                      : 'bg-[#f8ede2] text-[#80501d]'
                   }`}
                 >
                   <Icon name={ctrl.ready ? 'check' : 'alert'} size={11} />
@@ -315,13 +336,6 @@ export function OverviewPage() {
               </div>
             ))}
           </div>
-
-          <Link
-            to={`/orgs/${orgId}/findings`}
-            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[#f2f0fb] py-2.5 text-[12px] font-bold text-[#6250ca] transition hover:bg-[#ebe8f9]"
-          >
-            Triage open findings <Icon name="arrow" size={13} />
-          </Link>
         </div>
       </section>
 
