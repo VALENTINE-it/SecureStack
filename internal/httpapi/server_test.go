@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -14,10 +16,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/securestack/securestack/internal/auth"
+	"github.com/securestack/securestack/internal/scanner"
 	"github.com/securestack/securestack/internal/scanner/dependency"
 	"github.com/securestack/securestack/internal/storage"
 	"github.com/securestack/securestack/internal/store"
 	"github.com/securestack/securestack/internal/tenant"
+	"github.com/securestack/securestack/internal/worker"
 )
 
 func newTestServer(t *testing.T) (*Server, *store.MemStore, http.Handler) {
@@ -317,5 +321,95 @@ func TestCreateProjectPreservesIDForWorkerPATDecryption(t *testing.T) {
 
 	if _, err := srv.credCipher.Decrypt(org.ID, uuid.New(), persisted.EncryptedCredential, persisted.CredentialNonce); err == nil {
 		t.Fatalf("expected decryption with a different project ID to fail GCM auth")
+	}
+}
+
+func TestUploadArchiveScanExecutesImmediatelyWithRunner(t *testing.T) {
+	srv, st, h := newTestServer(t)
+	runner, err := worker.NewRunner("api-inline-test", 3, st, srv.blobs, srv.credCipher, []byte("test-pepper-32-bytes-minimum-len!"), srv.logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetScanRunner(runner)
+
+	_, _ = st.ReplaceDataset(context.Background(), "offline", "unit-test", "sha-test", []dependency.Advisory{
+		{
+			AdvisoryID:     "GO-test-xnet-0001",
+			Ecosystem:      "go",
+			PackageName:    "golang.org/x/net",
+			Severity:       scanner.SeverityHigh,
+			Summary:        "Test vulnerability in golang.org/x/net",
+			AffectedRanges: [][]dependency.RangeEvent{{{Introduced: "0"}, {Fixed: "0.23.0"}}},
+			FixedVersions:  []string{"0.23.0"},
+		},
+	}, true)
+
+	reg := doReq(h, "POST", "/api/v1/auth/register", map[string]string{
+		"email": "inline-scan@acme.dev", "password": "correct-horse-battery-staple", "full_name": "Inline Runner",
+	}, "", nil, "")
+	if reg.Code != http.StatusCreated {
+		t.Fatalf("register failed: %d %s", reg.Code, reg.Body.String())
+	}
+	var ses struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(reg.Body.Bytes(), &ses)
+
+	orgRes := doReq(h, "POST", "/api/v1/orgs", map[string]string{
+		"name": "Inline Org", "slug": "inline-org",
+	}, ses.AccessToken, nil, "")
+	var org store.Organization
+	_ = json.Unmarshal(orgRes.Body.Bytes(), &org)
+
+	projRes := doReq(h, "POST", "/api/v1/orgs/"+org.ID.String()+"/projects", map[string]any{
+		"name":        "Archive App",
+		"slug":        "archive-app",
+		"source_type": "archive_upload",
+	}, ses.AccessToken, nil, "")
+	if projRes.Code != http.StatusCreated {
+		t.Fatalf("project create failed: %d %s", projRes.Code, projRes.Body.String())
+	}
+	var proj store.Project
+	_ = json.Unmarshal(projRes.Body.Bytes(), &proj)
+
+	// Build a minimal in-memory .zip archive containing a vulnerable go.mod
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	zf, err := zw.Create("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = zf.Write([]byte("module demo\n\ngo 1.25\n\nrequire golang.org/x/net v0.17.0\n"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var mpBody bytes.Buffer
+	mw := multipart.NewWriter(&mpBody)
+	fw, err := mw.CreateFormFile("archive", "repo.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(zipBuf.Bytes())
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/"+org.ID.String()+"/projects/"+proj.ID.String()+"/scans/upload", &mpBody)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+ses.AccessToken)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected immediate inline completion 200 OK, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var sc store.Scan
+	if err := json.Unmarshal(rec.Body.Bytes(), &sc); err != nil {
+		t.Fatal(err)
+	}
+	if sc.Status != "completed" {
+		t.Fatalf("expected scan status completed immediately (not queued), got %q (err=%v)", sc.Status, sc.ErrorMessage)
+	}
+	if sc.FindingsTotalCount != 1 || sc.FindingsNewCount != 1 {
+		t.Fatalf("expected 1 finding detected immediately, got total=%d new=%d", sc.FindingsTotalCount, sc.FindingsNewCount)
 	}
 }
