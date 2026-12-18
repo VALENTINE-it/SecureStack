@@ -4,7 +4,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/securestack/securestack/internal/advisory"
@@ -109,6 +112,29 @@ func main() {
 		}
 		fmt.Printf("Offline OSV dataset activated cleanly at version %d\n", ver)
 
+	case "osv-sync":
+		fs := flag.NewFlagSet("osv-sync", flag.ExitOnError)
+		feedURL := fs.String("feed-url", cfg.OSVFeedURL, "HTTPS OSV JSON bundle URL")
+		interval := fs.Duration("interval", 0, "optional recurring sync interval (e.g. 6h); 0 runs once")
+		_ = fs.Parse(os.Args[2:])
+		if *feedURL == "" {
+			fmt.Fprintln(os.Stderr, "--feed-url or SECURESTACK_OSV_FEED_URL is required")
+			os.Exit(2)
+		}
+		logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+		svc := advisory.NewService(st)
+		sched := advisory.NewScheduler(svc, *feedURL, *interval, logger)
+		if *interval <= 0 {
+			if err := sched.SyncOnce(ctx); err != nil {
+				fmt.Fprintf(os.Stderr, "osv sync failed: %v\n", err)
+				os.Exit(1)
+			}
+		} else {
+			sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			sched.Run(sigCtx)
+		}
+
 	default:
 		usage()
 		os.Exit(2)
@@ -116,5 +142,5 @@ func main() {
 }
 
 func usage() {
-	fmt.Println("Usage: admin <reset-password|revoke-reset|osv-import> [flags]")
+	fmt.Println("Usage: admin <reset-password|revoke-reset|osv-import|osv-sync> [flags]")
 }
