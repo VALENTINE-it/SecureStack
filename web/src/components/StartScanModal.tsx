@@ -116,9 +116,9 @@ export function StartScanModal({
             <h3 className="text-xl font-extrabold tracking-tight text-[#172d25]">
               Start new scan
             </h3>
-            <p className="mt-0.5 text-sm text-[#50665d]">
-              Queued asynchronously in isolated ephemeral workspaces
-            </p>
+              <p className="mt-0.5 text-sm text-[#50665d]">
+                Runs immediately in isolated ephemeral workspaces
+              </p>
           </div>
           <button
             type="button"
@@ -201,7 +201,7 @@ export function StartScanModal({
               className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#bcef78] px-4 text-sm font-extrabold text-[#142b22] transition hover:bg-[#d0fa9d] disabled:opacity-60"
             >
               <Icon name={submitting ? 'clock' : 'plus'} size={15} />
-              {submitting ? 'Queuing…' : 'Queue scan'}
+              {submitting ? 'Running scan…' : 'Run scan'}
             </button>
           </div>
         </form>
