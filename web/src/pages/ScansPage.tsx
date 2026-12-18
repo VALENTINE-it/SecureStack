@@ -27,6 +27,15 @@ export function ScansPage() {
     load().catch(() => {});
   }, [load]);
 
+  useEffect(() => {
+    const hasActive = scans.some((s) => s.status === 'queued' || s.status === 'running');
+    if (!hasActive) return;
+    const timer = window.setInterval(() => {
+      load().catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [scans, load]);
+
   const handleCancel = async (scanId: string) => {
     await api.cancelScan(orgId, scanId);
     await load();
@@ -107,6 +116,11 @@ export function ScansPage() {
                   </td>
                   <td className="px-4 py-3.5">
                     <ScanStatusBadge status={scan.status} />
+                    {scan.status === 'failed' && scan.error_message && (
+                      <p className="mt-1 max-w-xs text-xs font-semibold text-[#9b342e]">
+                        {scan.error_message}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3.5 font-mono text-xs text-[#395349]">
                     {scan.trigger_type === 'archive_upload'
