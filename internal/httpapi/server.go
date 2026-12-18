@@ -17,6 +17,7 @@ import (
 	"github.com/securestack/securestack/internal/storage"
 	"github.com/securestack/securestack/internal/store"
 	"github.com/securestack/securestack/internal/tenant"
+	"github.com/securestack/securestack/internal/worker"
 )
 
 const RefreshCookieName = "ss_refresh_token"
@@ -27,6 +28,8 @@ type Server struct {
 	jwt            *auth.Keyring
 	credCipher     *auth.CredentialCipher
 	githubApp      githubapp.InstallationClient
+	scanRunner     *worker.Runner
+	inlineWait     time.Duration
 	logger         *slog.Logger
 	frontendOrigin string
 	cookieSecure   bool
@@ -48,6 +51,7 @@ func NewServer(
 		blobs:          blobs,
 		jwt:            jwt,
 		credCipher:     credCipher,
+		inlineWait:     20 * time.Second,
 		logger:         logger,
 		frontendOrigin: strings.TrimRight(frontendOrigin, "/"),
 		cookieSecure:   cookieSecure,
@@ -59,6 +63,11 @@ func NewServer(
 // SetGitHubApp configures the GitHub App installation client (Stage A).
 func (s *Server) SetGitHubApp(client githubapp.InstallationClient) {
 	s.githubApp = client
+}
+
+// SetScanRunner configures an inline scanner runner so scans execute immediately on trigger.
+func (s *Server) SetScanRunner(runner *worker.Runner) {
+	s.scanRunner = runner
 }
 
 func (s *Server) Handler() http.Handler {
