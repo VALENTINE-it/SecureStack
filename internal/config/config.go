@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Precomputed SHA-256 digests of previously exposed legacy dev defaults/passwords that must
@@ -52,6 +53,8 @@ type Config struct {
 	BlobDir            string
 	OSVMode            string // "online" or "offline"
 	OSVBundlePath      string
+	OSVFeedURL         string
+	OSVSyncInterval    time.Duration
 	OSVStaleAfterHours int
 	ScanRetentionDays  int
 	AuditRetentionDays int
@@ -81,6 +84,8 @@ func Load(allowDevDefaults bool) (Config, error) {
 		BlobDir:            envOr("SECURESTACK_BLOB_DIR", "/tmp/securestack-blobs"),
 		OSVMode:            envOr("SECURESTACK_OSV_MODE", "online"),
 		OSVBundlePath:      strings.TrimSpace(os.Getenv("SECURESTACK_OSV_BUNDLE_PATH")),
+		OSVFeedURL:         strings.TrimSpace(os.Getenv("SECURESTACK_OSV_FEED_URL")),
+		OSVSyncInterval:    envDurationOr("SECURESTACK_OSV_SYNC_INTERVAL", 6*time.Hour),
 		OSVStaleAfterHours: envIntOr("SECURESTACK_OSV_STALE_HOURS", 48),
 		ScanRetentionDays:  envIntOr("SECURESTACK_SCAN_RETENTION_DAYS", 180),
 		AuditRetentionDays: envIntOr("SECURESTACK_AUDIT_RETENTION_DAYS", 365),
@@ -274,4 +279,16 @@ func envIntOr(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func envDurationOr(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < time.Minute {
+		return fallback
+	}
+	return d
 }
