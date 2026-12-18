@@ -8,10 +8,7 @@ import React, {
 } from 'react';
 import {
   api,
-  isLiveApiMode,
   refreshTokenSingleFlight,
-  setInMemoryAccessToken,
-  setMockActiveRole,
   setOnSessionInvalidated,
 } from '../api/client';
 import type { OrganizationSummary, Role, User } from '../types/api';
@@ -51,7 +48,6 @@ interface AuthContextValue {
   register: (email: string, password: string, fullName: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
-  switchDemoRole: (role: Role) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -83,16 +79,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     (async () => {
       try {
-        if (isLiveApiMode()) {
-          const token = await refreshTokenSingleFlight();
-          if (token && active) {
-            await loadProfile();
-          }
-        } else {
-          setInMemoryAccessToken('mock_jwt_initial');
-          if (active) {
-            await loadProfile();
-          }
+        const token = await refreshTokenSingleFlight();
+        if (token && active) {
+          await loadProfile();
         }
       } catch {
         if (active) {
@@ -148,17 +137,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [organizations, activeOrg],
   );
 
-  const switchDemoRole = useCallback(
-    (role: Role) => {
-      if (isLiveApiMode() || !activeOrg) return;
-      setMockActiveRole(activeOrg.id, role);
-      setOrganizations((prev) =>
-        prev.map((o) => (o.id === activeOrg.id ? { ...o, role } : o)),
-      );
-    },
-    [activeOrg],
-  );
-
   const value = useMemo<AuthContextValue>(
     () => ({
       loading,
@@ -172,7 +150,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       register,
       logout,
       refreshProfile: loadProfile,
-      switchDemoRole,
     }),
     [
       loading,
@@ -184,7 +161,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       register,
       logout,
       loadProfile,
-      switchDemoRole,
     ],
   );
 
