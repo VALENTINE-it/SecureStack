@@ -72,8 +72,11 @@ export function FindingDetailPage() {
         setEvents(eRes.data);
     };
     const isSecret = finding?.finding_type === 'secret';
+    const isDep = finding?.finding_type === 'dependency';
+    const isDast = finding?.finding_type === 'dast';
     const secretMeta = isSecret ? finding.metadata : null;
-    const depMeta = finding && !isSecret ? finding.metadata : null;
+    const depMeta = isDep ? finding.metadata : null;
+    const dastMeta = isDast ? finding.metadata : null;
     return (<AppShell breadcrumb="Finding detail">
       <div className="mb-5">
         <Link to={`/orgs/${orgId}/findings`} className="inline-flex items-center gap-1.5 text-sm font-bold text-[#276143] hover:underline">
@@ -149,7 +152,7 @@ export function FindingDetailPage() {
                     <div>
                       <dt className="text-[#50665d]">Fixed versions</dt>
                       <dd className="mt-0.5 font-mono font-bold text-[#275630]">
-                        {depMeta.fixed_versions.length > 0
+                        {(depMeta.fixed_versions ?? []).length > 0
                     ? depMeta.fixed_versions.join(', ')
                     : 'None published'}
                       </dd>
@@ -169,6 +172,57 @@ export function FindingDetailPage() {
                         </dd>
                       </div>)}
                   </dl>)}
+
+                {dastMeta && (<div className="mt-4 space-y-3 text-xs">
+                    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      <div>
+                        <dt className="text-[#50665d]">CWE</dt>
+                        <dd className="mt-0.5 font-mono font-bold text-[#172d25]">
+                          {dastMeta.cwe_id ?? 'N/A'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[#50665d]">OWASP</dt>
+                        <dd className="mt-0.5 font-mono font-bold text-[#172d25]">
+                          {dastMeta.owasp ?? 'N/A'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[#50665d]">Confidence</dt>
+                        <dd className="mt-0.5 font-mono font-bold text-[#172d25]">
+                          {dastMeta.confidence ?? 'medium'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[#50665d]">Classification</dt>
+                        <dd className="mt-0.5 font-mono font-bold text-[#172d25]">
+                          {dastMeta.classification ?? 'potential'}
+                        </dd>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <dt className="text-[#50665d]">Evidence source</dt>
+                        <dd className="mt-0.5 font-mono font-bold text-[#275630]">
+                          {dastMeta.evidence_source ?? 'live_authorized_passive'}
+                        </dd>
+                      </div>
+                    </dl>
+                    {dastMeta.evidence && (<div>
+                        <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#50665d]">
+                          Observed evidence
+                        </p>
+                        <pre className="mt-1 overflow-x-auto rounded-xl bg-[#142a23] p-3 font-mono text-xs text-[#e6f0ea]">
+                          {dastMeta.evidence}
+                        </pre>
+                      </div>)}
+                    {dastMeta.remediation && (<div className="rounded-xl border border-[#d6e7db] bg-[#eef6f0] p-3">
+                        <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#245c43]">
+                          Remediation
+                        </p>
+                        <p className="mt-1 text-xs leading-relaxed text-[#172d25]">
+                          {dastMeta.remediation}
+                        </p>
+                      </div>)}
+                  </div>)}
               </div>
             </div>
 
