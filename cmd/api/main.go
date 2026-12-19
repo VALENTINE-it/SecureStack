@@ -71,6 +71,8 @@ func main() {
 		logger.Error("inline scan runner init failed", "error", err)
 		os.Exit(1)
 	}
+	runner.SetDASTEnabled(cfg.DASTEnabled)
+	srv.SetDASTEnabled(cfg.DASTEnabled)
 	srv.SetScanRunner(runner)
 	if cfg.GitHubApp.Enabled {
 		ghClient, err := githubapp.NewClient(githubapp.ClientConfig{
@@ -277,7 +279,7 @@ func seedDevMemStore(ctx context.Context, st store.Store, cipher *auth.Credentia
 				"advisory_url":      "https://osv.dev/vulnerability/GO-2026-3412",
 			},
 		},
-	})
+	}, []scanner.FindingType{scanner.FindingTypeDependency, scanner.FindingTypeSecret})
 
 	sc2, _ := st.CreateScan(ctx, store.Scan{
 		OrganizationID: org.ID,
@@ -306,7 +308,7 @@ func seedDevMemStore(ctx context.Context, st store.Store, cipher *auth.Credentia
 				"advisory_url":      "https://osv.dev/vulnerability/GHSA-3h5v-q93c-6h6q",
 			},
 		},
-	})
+	}, []scanner.FindingType{scanner.FindingTypeDependency, scanner.FindingTypeSecret})
 
 	sc3, _ := st.CreateScan(ctx, store.Scan{
 		OrganizationID: org.ID,
@@ -335,6 +337,6 @@ func seedDevMemStore(ctx context.Context, st store.Store, cipher *auth.Credentia
 				"advisory_url":      "https://osv.dev/vulnerability/PYSEC-2024-110",
 			},
 		},
-	})
+	}, []scanner.FindingType{scanner.FindingTypeDependency, scanner.FindingTypeSecret})
 	return nil
 }
