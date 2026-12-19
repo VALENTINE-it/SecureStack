@@ -254,3 +254,47 @@ func TestPinnedDialerNAT64DNS64Handling(t *testing.T) {
 		t.Fatalf("expected DNS64 public NAT64 address not to trigger ErrSSRFBlocked, got %v", err)
 	}
 }
+
+func TestValidateWebsiteOrigin(t *testing.T) {
+	validCases := map[string]string{
+		"https://example.com":         "https://example.com",
+		"https://EXAMPLE.COM/":        "https://example.com",
+		"https://app.example.org:443": "https://app.example.org",
+		"https://sub.domain.test.":    "https://sub.domain.test",
+	}
+	for raw, want := range validCases {
+		u, got, err := ValidateWebsiteOrigin(raw)
+		if err != nil {
+			t.Fatalf("expected valid website origin %q, got error %v", raw, err)
+		}
+		if got != want || u == nil || u.String() != want {
+			t.Fatalf("ValidateWebsiteOrigin(%q) = (%v, %q), want %q", raw, u, got, want)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"http://example.com",
+		"ftp://example.com",
+		"https://example.com:8443",
+		"https://example.com/path",
+		"https://example.com?a=1",
+		"https://example.com#frag",
+		"https://user:pass@example.com",
+		"https://127.0.0.1",
+		"https://169.254.169.254",
+		"https://10.0.0.1",
+		"https://[::1]",
+		"https://2130706433",
+		"https://0x7f000001",
+		"https://localhost",
+		"https://service.internal",
+		"https://printer.local",
+		"https://intranet",
+	}
+	for _, raw := range invalid {
+		if _, _, err := ValidateWebsiteOrigin(raw); !errors.Is(err, ErrInvalidWebsiteOrigin) {
+			t.Fatalf("expected ErrInvalidWebsiteOrigin for %q, got %v", raw, err)
+		}
+	}
+}
