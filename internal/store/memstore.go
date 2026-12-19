@@ -84,6 +84,7 @@ type MemStore struct {
 	audits              []AuditEntry
 	githubInstallStates map[string]*memGitHubInstallState
 	githubInstalls      map[uuid.UUID]GitHubInstallation
+	dastTargets         map[uuid.UUID]DASTTarget
 	datasetState        advisory.DatasetState
 	advisories          map[int64][]dependency.Advisory
 }
@@ -102,6 +103,7 @@ func NewMemStore() *MemStore {
 		events:              make(map[uuid.UUID][]FindingEvent),
 		githubInstallStates: make(map[string]*memGitHubInstallState),
 		githubInstalls:      make(map[uuid.UUID]GitHubInstallation),
+		dastTargets:         make(map[uuid.UUID]DASTTarget),
 		datasetState: advisory.DatasetState{
 			ActiveVersion:   1,
 			SourceMode:      "online",
@@ -900,6 +902,9 @@ func (m *MemStore) CreateScan(_ context.Context, s Scan, maxOrgActive int) (Scan
 	if s.ID == uuid.Nil {
 		s.ID = uuid.New()
 	}
+	if s.ScanMode == "" {
+		s.ScanMode = "source"
+	}
 	s.ProjectName = p.Name
 	s.Status = "queued"
 	s.MaxAttempts = 3
@@ -1104,7 +1109,7 @@ func (m *MemStore) ClearScanArchiveKey(_ context.Context, orgID, scanID uuid.UUI
 	return nil
 }
 
-func (m *MemStore) ReconcileScanResults(_ context.Context, orgID, projectID, scanID uuid.UUID, commitSHA string, datasetVer int64, emitted []scanner.RawFinding) (int, int, int, error) {
+func (m *MemStore) ReconcileScanResults(_ context.Context, orgID, projectID, scanID uuid.UUID, commitSHA string, datasetVer int64, emitted []scanner.RawFinding, executedTypes []scanner.FindingType) (int, int, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now().UTC()
@@ -1168,14 +1173,23 @@ func (m *MemStore) ReconcileScanResults(_ context.Context, orgID, projectID, sca
 		}
 	}
 
-	for id, f := range m.findings {
-		if f.OrganizationID == orgID && f.ProjectID == projectID && (f.Status == "open" || f.Status == "in_progress") {
-			if _, seen := seenFindingIDs[id]; !seen {
-				f.Status = "resolved"
-				f.ResolvedAt = &now
-				m.findings[id] = f
-				m.events[id] = append(m.events[id], FindingEvent{ID: uuid.New(), OrganizationID: orgID, FindingID: id, ScanID: &scanID, EventType: "auto_resolved", Payload: map[string]any{}, CreatedAt: now})
-				resolvedCnt++
+	if len(executedTypes) > 0 {
+		typeSet := make(map[scanner.FindingType]struct{}, len(executedTypes))
+		for _, ft := range executedTypes {
+			typeSet[ft] = struct{}{}
+		}
+		for id, f := range m.findings {
+			if f.OrganizationID == orgID && f.ProjectID == projectID && (f.Status == "open" || f.Status == "in_progress") {
+				if _, ok := typeSet[f.FindingType]; !ok {
+					continue
+				}
+				if _, seen := seenFindingIDs[id]; !seen {
+					f.Status = "resolved"
+					f.ResolvedAt = &now
+					m.findings[id] = f
+					m.events[id] = append(m.events[id], FindingEvent{ID: uuid.New(), OrganizationID: orgID, FindingID: id, ScanID: &scanID, EventType: "auto_resolved", Payload: map[string]any{}, CreatedAt: now})
+					resolvedCnt++
+				}
 			}
 		}
 	}
@@ -1377,9 +1391,12 @@ func (m *MemStore) GetDashboardSummary(_ context.Context, orgID uuid.UUID, proje
 			case scanner.SeverityInfo:
 				sum.OpenBySeverity.Info++
 			}
-			if f.FindingType == scanner.FindingTypeDependency {
+			switch f.FindingType {
+			case scanner.FindingTypeDependency:
 				sum.OpenByType.Dependency++
-			} else {
+			case scanner.FindingTypeDAST:
+				sum.OpenByType.DAST++
+			default:
 				sum.OpenByType.Secret++
 			}
 			if ps, ok := projStats[f.ProjectID]; ok {
@@ -1637,6 +1654,93 @@ func paginateSlice[T any](items []T, page, perPage int) []T {
 		end = len(items)
 	}
 	return items[start:end]
+}
+
+func (m *MemStore) CreateDASTTarget(_ context.Context, t DASTTarget) (DASTTarget, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.projects[t.ProjectID]
+	if !ok || p.OrganizationID != t.OrganizationID || p.DeletedAt != nil {
+		return DASTTarget{}, ErrNotFound
+	}
+	for _, ex := range m.dastTargets {
+		if ex.OrganizationID == t.OrganizationID && ex.ProjectID == t.ProjectID && strings.EqualFold(ex.Origin, t.Origin) {
+			return DASTTarget{}, ErrConflict
+		}
+	}
+	now := time.Now().UTC()
+	if t.ID == uuid.Nil {
+		t.ID = uuid.New()
+	}
+	if t.Status == "" {
+		t.Status = "pending"
+	}
+	t.CreatedAt = now
+	t.UpdatedAt = now
+	m.dastTargets[t.ID] = t
+	return t, nil
+}
+
+func (m *MemStore) ListDASTTargets(_ context.Context, orgID, projectID uuid.UUID) ([]DASTTarget, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	p, ok := m.projects[projectID]
+	if !ok || p.OrganizationID != orgID || p.DeletedAt != nil {
+		return []DASTTarget{}, nil
+	}
+	var out []DASTTarget
+	for _, t := range m.dastTargets {
+		if t.OrganizationID == orgID && t.ProjectID == projectID {
+			out = append(out, t)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemStore) GetDASTTarget(_ context.Context, orgID, targetID uuid.UUID) (DASTTarget, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	t, ok := m.dastTargets[targetID]
+	if !ok || t.OrganizationID != orgID {
+		return DASTTarget{}, ErrNotFound
+	}
+	if p, ok := m.projects[t.ProjectID]; !ok || p.DeletedAt != nil {
+		return DASTTarget{}, ErrNotFound
+	}
+	return t, nil
+}
+
+func (m *MemStore) MarkDASTTargetVerified(_ context.Context, orgID, targetID uuid.UUID, verifiedAt, expiresAt time.Time) (DASTTarget, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.dastTargets[targetID]
+	if !ok || t.OrganizationID != orgID {
+		return DASTTarget{}, ErrNotFound
+	}
+	t.Status = "verified"
+	if t.VerifiedAt == nil {
+		v := verifiedAt
+		t.VerifiedAt = &v
+	}
+	lv := verifiedAt
+	ex := expiresAt
+	t.LastVerifiedAt = &lv
+	t.ExpiresAt = &ex
+	t.UpdatedAt = time.Now().UTC()
+	m.dastTargets[targetID] = t
+	return t, nil
+}
+
+func (m *MemStore) DeleteDASTTarget(_ context.Context, orgID, targetID uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.dastTargets[targetID]
+	if !ok || t.OrganizationID != orgID {
+		return ErrNotFound
+	}
+	delete(m.dastTargets, targetID)
+	return nil
 }
 
 func splitCommaSet(s string) map[string]struct{} {
