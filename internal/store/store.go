@@ -72,7 +72,7 @@ type Store interface {
 	MarkScanCanceled(ctx context.Context, orgID, scanID uuid.UUID) error
 	MarkScanFailed(ctx context.Context, orgID, scanID uuid.UUID, code, message string, retry bool, nextRunAt time.Time) error
 	ClearScanArchiveKey(ctx context.Context, orgID, scanID uuid.UUID) error
-	ReconcileScanResults(ctx context.Context, orgID, projectID, scanID uuid.UUID, commitSHA string, datasetVer int64, emitted []scanner.RawFinding) (totalCnt, newCnt, resolvedCnt int, err error)
+	ReconcileScanResults(ctx context.Context, orgID, projectID, scanID uuid.UUID, commitSHA string, datasetVer int64, emitted []scanner.RawFinding, executedTypes []scanner.FindingType) (totalCnt, newCnt, resolvedCnt int, err error)
 
 	// Findings & Dashboard
 	ListFindings(ctx context.Context, orgID uuid.UUID, projectID *uuid.UUID, findingType, severity, status, assignedTo, search, sort string, page, perPage int) ([]Finding, int, error)
@@ -89,6 +89,13 @@ type Store interface {
 	ListGitHubInstallations(ctx context.Context, orgID uuid.UUID, page, perPage int) ([]GitHubInstallation, int, error)
 	GetGitHubInstallation(ctx context.Context, orgID, installationID uuid.UUID) (GitHubInstallation, error)
 	DeactivateGitHubInstallation(ctx context.Context, orgID, installationID uuid.UUID, audit AuditEntry) error
+
+	// DAST Website Targets (Phase 1)
+	CreateDASTTarget(ctx context.Context, t DASTTarget) (DASTTarget, error)
+	ListDASTTargets(ctx context.Context, orgID, projectID uuid.UUID) ([]DASTTarget, error)
+	GetDASTTarget(ctx context.Context, orgID, targetID uuid.UUID) (DASTTarget, error)
+	MarkDASTTargetVerified(ctx context.Context, orgID, targetID uuid.UUID, verifiedAt, expiresAt time.Time) (DASTTarget, error)
+	DeleteDASTTarget(ctx context.Context, orgID, targetID uuid.UUID) error
 
 	// Audit & Retention
 	RecordAudit(ctx context.Context, entry AuditEntry) error
