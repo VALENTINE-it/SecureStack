@@ -14,6 +14,7 @@ import (
 	"github.com/securestack/securestack/internal/advisory"
 	"github.com/securestack/securestack/internal/auth"
 	"github.com/securestack/securestack/internal/githubapp"
+	"github.com/securestack/securestack/internal/scanner/dast"
 	"github.com/securestack/securestack/internal/storage"
 	"github.com/securestack/securestack/internal/store"
 	"github.com/securestack/securestack/internal/tenant"
@@ -29,6 +30,8 @@ type Server struct {
 	credCipher     *auth.CredentialCipher
 	githubApp      githubapp.InstallationClient
 	scanRunner     *worker.Runner
+	dastEnabled    bool
+	dastVerifier   *dast.Verifier
 	inlineWait     time.Duration
 	logger         *slog.Logger
 	frontendOrigin string
@@ -68,6 +71,16 @@ func (s *Server) SetGitHubApp(client githubapp.InstallationClient) {
 // SetScanRunner configures an inline scanner runner so scans execute immediately on trigger.
 func (s *Server) SetScanRunner(runner *worker.Runner) {
 	s.scanRunner = runner
+}
+
+// SetDASTEnabled enables or disables authorized passive website scanning endpoints.
+func (s *Server) SetDASTEnabled(enabled bool) {
+	s.dastEnabled = enabled
+}
+
+// SetDASTVerifier overrides the domain ownership verifier (used for deterministic tests).
+func (s *Server) SetDASTVerifier(v *dast.Verifier) {
+	s.dastVerifier = v
 }
 
 func (s *Server) Handler() http.Handler {
@@ -128,6 +141,16 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/orgs/{orgId}/findings/{findingId}/comments", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember)(http.HandlerFunc(s.handleAddFindingComment)))
 	mux.Handle("GET /api/v1/orgs/{orgId}/findings/{findingId}/events", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListFindingEvents)))
 	mux.Handle("GET /api/v1/orgs/{orgId}/dashboard/summary", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleDashboardSummary)))
+
+	// 60-class defensive vulnerability coverage catalog
+	mux.Handle("GET /api/v1/catalog/vulnerabilities", s.requireAuth(http.HandlerFunc(s.handleGetVulnerabilityCatalog)))
+
+	// Authorized Passive Website Targets & Scans (DAST)
+	mux.Handle("POST /api/v1/orgs/{orgId}/projects/{projectId}/dast-targets", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(s.limit("dast_target", 20, time.Minute, http.HandlerFunc(s.handleCreateDASTTarget))))
+	mux.Handle("GET /api/v1/orgs/{orgId}/projects/{projectId}/dast-targets", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember, tenant.RoleViewer)(http.HandlerFunc(s.handleListDASTTargets)))
+	mux.Handle("POST /api/v1/orgs/{orgId}/projects/{projectId}/dast-targets/{targetId}/verify", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(s.limit("dast_verify", 10, time.Minute, http.HandlerFunc(s.handleVerifyDASTTarget))))
+	mux.Handle("DELETE /api/v1/orgs/{orgId}/projects/{projectId}/dast-targets/{targetId}", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(http.HandlerFunc(s.handleDeleteDASTTarget)))
+	mux.Handle("POST /api/v1/orgs/{orgId}/projects/{projectId}/dast-targets/{targetId}/scans", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin, tenant.RoleMember)(s.limit("scan_trigger", 20, time.Minute, http.HandlerFunc(s.handleTriggerDASTScan))))
 
 	// GitHub App Installations (Stage A)
 	mux.Handle("POST /api/v1/orgs/{orgId}/integrations/github/installations/start", s.requireOrgRole(tenant.RoleOwner, tenant.RoleAdmin)(s.limit("gh_install", 10, time.Minute, http.HandlerFunc(s.handleStartGitHubInstallation))))
