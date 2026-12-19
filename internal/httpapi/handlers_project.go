@@ -28,8 +28,8 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Valid project name and slug are required")
 		return
 	}
-	if req.SourceType != "git_url" && req.SourceType != "archive_upload" {
-		writeError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "source_type must be git_url or archive_upload")
+	if req.SourceType != "git_url" && req.SourceType != "archive_upload" && req.SourceType != "website" {
+		writeError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "source_type must be git_url, archive_upload, or website")
 		return
 	}
 
