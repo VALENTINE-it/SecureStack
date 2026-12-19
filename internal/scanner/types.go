@@ -11,6 +11,7 @@ type FindingType string
 const (
 	FindingTypeDependency FindingType = "dependency"
 	FindingTypeSecret     FindingType = "secret"
+	FindingTypeDAST       FindingType = "dast"
 )
 
 type Severity string
