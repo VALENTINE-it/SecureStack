@@ -134,7 +134,7 @@ export function ProjectsPage() {
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-3">
                   <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#e7f0e9] text-[#245c43]">
-                    <Icon name={p.source_type === 'git_url' ? 'git' : 'upload'} size={17}/>
+                    <Icon name={p.source_type === 'git_url' ? 'git' : p.source_type === 'website' ? 'shield' : 'upload'} size={17}/>
                   </div>
                   <div className="min-w-0">
                     <h2 className="text-base font-extrabold text-[#172d25]">
@@ -143,7 +143,9 @@ export function ProjectsPage() {
                     <p className="truncate font-mono text-xs text-[#50665d]">
                       {p.source_type === 'git_url'
                     ? p.repository_url
-                    : 'archive_upload'}
+                    : p.source_type === 'website'
+                        ? 'website (Authorized HTTPS DAST)'
+                        : 'archive_upload'}
                     </p>
                   </div>
                 </div>
@@ -203,6 +205,9 @@ export function ProjectsPage() {
                   <option value="git_url">git_url (HTTPS repository)</option>
                   <option value="archive_upload">
                     archive_upload (.zip / .tar.gz)
+                  </option>
+                  <option value="website">
+                    website (Authorized HTTPS DAST)
                   </option>
                 </select>
               </div>
