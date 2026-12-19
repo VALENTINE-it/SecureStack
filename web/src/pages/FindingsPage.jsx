@@ -72,6 +72,7 @@ export function FindingsPage() {
           <option value="">All types</option>
           <option value="dependency">Dependency</option>
           <option value="secret">Secret</option>
+          <option value="dast">Website (DAST)</option>
         </select>
 
         <select aria-label="Filter by severity" value={severity} onChange={(e) => setSeverity(e.target.value)} className="min-h-11 rounded-lg border border-[#d9e0dc] bg-white px-3 text-sm font-semibold text-[#263b34] outline-none focus:border-[#47845f]">
