@@ -95,6 +95,8 @@ type Scan struct {
 	ProjectName            string     `json:"project_name,omitempty"`
 	TriggeredBy            *uuid.UUID `json:"-"`
 	TriggerType            string     `json:"trigger_type"`
+	ScanMode               string     `json:"scan_mode"`
+	DASTTargetID           *uuid.UUID `json:"dast_target_id,omitempty"`
 	Status                 string     `json:"status"`
 	Branch                 *string    `json:"branch"`
 	CommitSHA              *string    `json:"commit_sha"`
@@ -163,6 +165,7 @@ type DashboardSummary struct {
 	OpenByType        struct {
 		Dependency int `json:"dependency"`
 		Secret     int `json:"secret"`
+		DAST       int `json:"dast"`
 	} `json:"open_by_type"`
 	RecentScans         []RecentScanSummary   `json:"recent_scans"`
 	TopAffectedProjects []ProjectRiskSummary  `json:"top_affected_projects"`
@@ -227,4 +230,25 @@ type GitHubInstallation struct {
 	UninstalledAt        *time.Time        `json:"-"`
 	CreatedAt            time.Time         `json:"created_at"`
 	UpdatedAt            time.Time         `json:"updated_at"`
+}
+
+// DASTTarget represents an organization-scoped public HTTPS website target
+// requiring domain ownership verification before passive scanning.
+type DASTTarget struct {
+	ID                 uuid.UUID  `json:"id"`
+	OrganizationID     uuid.UUID  `json:"organization_id"`
+	ProjectID          uuid.UUID  `json:"project_id"`
+	Origin             string     `json:"origin"`
+	Hostname           string     `json:"hostname"`
+	VerificationMethod string     `json:"verification_method"`
+	VerificationToken  string     `json:"verification_token"`
+	VerificationRecord string     `json:"verification_record,omitempty"`
+	ExpectedValue      string     `json:"expected_value,omitempty"`
+	Status             string     `json:"status"`
+	VerifiedAt         *time.Time `json:"verified_at,omitempty"`
+	ExpiresAt          *time.Time `json:"expires_at,omitempty"`
+	LastVerifiedAt     *time.Time `json:"last_verified_at,omitempty"`
+	CreatedBy          *uuid.UUID `json:"created_by,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
