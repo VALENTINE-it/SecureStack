@@ -270,4 +270,31 @@ export const api = {
     async revokeInvitation(orgId, invitationId) {
         await apiRequest(`/api/v1/orgs/${orgId}/invitations/${invitationId}`, { method: 'DELETE' });
     },
+    async listDASTTargets(orgId, projectId) {
+        return apiRequest(`/api/v1/orgs/${orgId}/projects/${projectId}/dast-targets`);
+    },
+    async createDASTTarget(orgId, projectId, input) {
+        return apiRequest(`/api/v1/orgs/${orgId}/projects/${projectId}/dast-targets`, {
+            method: 'POST',
+            body: JSON.stringify(input),
+        });
+    },
+    async verifyDASTTarget(orgId, projectId, targetId) {
+        return apiRequest(`/api/v1/orgs/${orgId}/projects/${projectId}/dast-targets/${targetId}/verify`, {
+            method: 'POST',
+        });
+    },
+    async deleteDASTTarget(orgId, projectId, targetId) {
+        await apiRequest(`/api/v1/orgs/${orgId}/projects/${projectId}/dast-targets/${targetId}`, {
+            method: 'DELETE',
+        });
+    },
+    async triggerDASTScan(orgId, projectId, targetId) {
+        return apiRequest(`/api/v1/orgs/${orgId}/projects/${projectId}/dast-targets/${targetId}/scans`, {
+            method: 'POST',
+        });
+    },
+    async getVulnerabilityCatalog() {
+        return apiRequest('/api/v1/catalog/vulnerabilities');
+    },
 };
