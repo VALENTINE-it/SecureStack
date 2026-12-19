@@ -203,3 +203,59 @@ func TestGAPD07_EnvLineBypassSameLinePEMAndDSNPasswordScope(t *testing.T) {
 		t.Fatalf("expected exactly 3 findings (safeDSN suppressed, 1 deduplicated aws finding, 1 pem, 1 realDSN), got %d", len(findings))
 	}
 }
+
+func TestFalsePositiveTemplateAndDocHardening(t *testing.T) {
+	sc, err := NewScanner(testPepper())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+
+	// 1. .env.example template DSNs and dev_only / change_me DSNs -> 0 findings
+	envExample := strings.Join([]string{
+		`SECURESTACK_API_DATABASE_URL=postgres://securestack_api:<API_DB_PASSWORD>@postgres:5432/securestack?sslmode=require`,
+		`ALT_URL=postgres://app:${DB_PASS}@db:5432/app`,
+		`HELM_URL=postgres://app:{{DB_PASS}}@db:5432/app`,
+		`SHELL_URL=postgres://app:$DB_PASSWORD@db:5432/app`,
+		`DEV_URL=postgres://app:securestack_api_dev_only_change_me@postgres:5432/app`,
+		`DEV_DASH_URL=postgres://app:dev-only-pass@postgres:5432/app`,
+	}, "\n")
+	_ = os.WriteFile(filepath.Join(dir, ".env.example"), []byte(envExample), 0o600)
+
+	// 2. Stub PEM & string-concatenated PEM in docs/tests -> 0 PEM findings
+	doc := strings.Join([]string{
+		`example: pem="-----BEGIN RSA PRIVATE KEY-----SECRET-----END RSA PRIVATE KEY-----"`,
+		`code: pemOneLine := "-----BEGIN RSA PRIVATE KEY-----" + pemBody + "-----END RSA PRIVATE KEY-----"`,
+	}, "\n")
+	_ = os.WriteFile(filepath.Join(dir, "AUDIT.md"), []byte(doc), 0o600)
+
+	// 3. Realistic secret in *_test.go must STILL be detected, with downgraded severity and path_context metadata
+	testFile := `package cfg
+const realDSN = "postgres://postgres:R3alPr0dS3cret99@db.example.com:5432/app"
+`
+	_ = os.WriteFile(filepath.Join(dir, "foo_test.go"), []byte(testFile), 0o600)
+
+	findings, err := sc.Scan(context.Background(), scanner.ScanTarget{
+		OrganizationID: uuid.New(),
+		ProjectID:      uuid.New(),
+		ScanID:         uuid.New(),
+		RootDir:        dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected exactly 1 finding (foo_test.go realDSN), got %d: %+v", len(findings), findings)
+	}
+	f := findings[0]
+	if f.FilePath != "foo_test.go" || f.RuleID != "db-dsn-password" {
+		t.Fatalf("unexpected finding: %+v", f)
+	}
+	if f.Severity != scanner.SeverityLow {
+		t.Fatalf("expected downgraded severity low for high finding in *_test.go, got %s", f.Severity)
+	}
+	if f.Metadata["path_context"] != "test_or_doc" {
+		t.Fatalf("expected path_context=test_or_doc, got %v", f.Metadata["path_context"])
+	}
+}
