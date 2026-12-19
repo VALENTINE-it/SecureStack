@@ -94,8 +94,9 @@ func main() {
 		logger.Error("worker init failed", "error", err)
 		os.Exit(1)
 	}
+	runner.SetDASTEnabled(cfg.DASTEnabled)
 
-	logger.Info("worker started", "worker_id", cfg.WorkerID, "osv_mode", cfg.OSVMode)
+	logger.Info("worker started", "worker_id", cfg.WorkerID, "osv_mode", cfg.OSVMode, "dast_enabled", cfg.DASTEnabled)
 	runner.RunPollLoop(ctx)
 	logger.Info("worker stopped cleanly")
 }
