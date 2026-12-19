@@ -987,13 +987,17 @@ func (s *PGStore) CreateScan(ctx context.Context, sc Scan, maxOrgActive int) (Sc
 		if id == uuid.Nil {
 			id = uuid.New()
 		}
+		scanMode := sc.ScanMode
+		if scanMode == "" {
+			scanMode = "source"
+		}
 		return tx.QueryRow(ctx, `
-			INSERT INTO scans (id, organization_id, project_id, triggered_by, trigger_type, status, branch, archive_storage_key, archive_sha256, archive_size_bytes)
-			VALUES ($1, $2, $3, $4, $5, 'queued', $6, $7, $8, $9)
-			RETURNING id, organization_id, project_id, trigger_type, status, branch, commit_sha, advisory_dataset_version,
+			INSERT INTO scans (id, organization_id, project_id, triggered_by, trigger_type, scan_mode, dast_target_id, status, branch, archive_storage_key, archive_sha256, archive_size_bytes)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9, $10, $11)
+			RETURNING id, organization_id, project_id, trigger_type, scan_mode, dast_target_id, status, branch, commit_sha, advisory_dataset_version,
 			          findings_total_count, findings_new_count, findings_resolved_count, created_at, started_at, completed_at
-		`, id, sc.OrganizationID, sc.ProjectID, sc.TriggeredBy, sc.TriggerType, sc.Branch, sc.ArchiveStorageKey, sc.ArchiveSHA256, sc.ArchiveSizeBytes).
-			Scan(&out.ID, &out.OrganizationID, &out.ProjectID, &out.TriggerType, &out.Status, &out.Branch, &out.CommitSHA, &out.AdvisoryDatasetVersion,
+		`, id, sc.OrganizationID, sc.ProjectID, sc.TriggeredBy, sc.TriggerType, scanMode, sc.DASTTargetID, sc.Branch, sc.ArchiveStorageKey, sc.ArchiveSHA256, sc.ArchiveSizeBytes).
+			Scan(&out.ID, &out.OrganizationID, &out.ProjectID, &out.TriggerType, &out.ScanMode, &out.DASTTargetID, &out.Status, &out.Branch, &out.CommitSHA, &out.AdvisoryDatasetVersion,
 				&out.FindingsTotalCount, &out.FindingsNewCount, &out.FindingsResolvedCount, &out.CreatedAt, &out.StartedAt, &out.CompletedAt)
 	})
 	return out, err
@@ -1005,7 +1009,7 @@ func (s *PGStore) ListScans(ctx context.Context, orgID uuid.UUID, projectID *uui
 	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
 		offset := (page - 1) * perPage
 		rows, err := tx.Query(ctx, `
-			SELECT s.id, s.organization_id, s.project_id, p.name, s.trigger_type, s.status, s.branch, s.commit_sha,
+			SELECT s.id, s.organization_id, s.project_id, p.name, s.trigger_type, s.scan_mode, s.dast_target_id, s.status, s.branch, s.commit_sha,
 			       s.advisory_dataset_version, s.error_code, s.error_message,
 			       s.findings_total_count, s.findings_new_count, s.findings_resolved_count,
 			       s.created_at, s.started_at, s.completed_at, COUNT(*) OVER() AS total_cnt
@@ -1023,7 +1027,7 @@ func (s *PGStore) ListScans(ctx context.Context, orgID uuid.UUID, projectID *uui
 		defer rows.Close()
 		for rows.Next() {
 			var sc Scan
-			if err := rows.Scan(&sc.ID, &sc.OrganizationID, &sc.ProjectID, &sc.ProjectName, &sc.TriggerType, &sc.Status,
+			if err := rows.Scan(&sc.ID, &sc.OrganizationID, &sc.ProjectID, &sc.ProjectName, &sc.TriggerType, &sc.ScanMode, &sc.DASTTargetID, &sc.Status,
 				&sc.Branch, &sc.CommitSHA, &sc.AdvisoryDatasetVersion, &sc.ErrorCode, &sc.ErrorMessage,
 				&sc.FindingsTotalCount, &sc.FindingsNewCount, &sc.FindingsResolvedCount,
 				&sc.CreatedAt, &sc.StartedAt, &sc.CompletedAt, &total); err != nil {
@@ -1040,14 +1044,14 @@ func (s *PGStore) GetScan(ctx context.Context, orgID, scanID uuid.UUID) (Scan, e
 	var sc Scan
 	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT s.id, s.organization_id, s.project_id, p.name, s.trigger_type, s.status, s.branch, s.commit_sha,
+			SELECT s.id, s.organization_id, s.project_id, p.name, s.trigger_type, s.scan_mode, s.dast_target_id, s.status, s.branch, s.commit_sha,
 			       s.advisory_dataset_version, s.archive_storage_key, s.archive_sha256, s.error_code, s.error_message,
 			       s.findings_total_count, s.findings_new_count, s.findings_resolved_count,
 			       s.created_at, s.started_at, s.completed_at
 			FROM scans s
 			JOIN projects p ON p.organization_id = s.organization_id AND p.id = s.project_id AND p.deleted_at IS NULL
 			WHERE s.organization_id = $1 AND s.id = $2
-		`, orgID, scanID).Scan(&sc.ID, &sc.OrganizationID, &sc.ProjectID, &sc.ProjectName, &sc.TriggerType, &sc.Status,
+		`, orgID, scanID).Scan(&sc.ID, &sc.OrganizationID, &sc.ProjectID, &sc.ProjectName, &sc.TriggerType, &sc.ScanMode, &sc.DASTTargetID, &sc.Status,
 			&sc.Branch, &sc.CommitSHA, &sc.AdvisoryDatasetVersion, &sc.ArchiveStorageKey, &sc.ArchiveSHA256, &sc.ErrorCode, &sc.ErrorMessage,
 			&sc.FindingsTotalCount, &sc.FindingsNewCount, &sc.FindingsResolvedCount, &sc.CreatedAt, &sc.StartedAt, &sc.CompletedAt)
 	})
@@ -1072,9 +1076,9 @@ func (s *PGStore) CancelScan(ctx context.Context, orgID, scanID uuid.UUID) (Scan
 			return tx.QueryRow(ctx, `
 				UPDATE scans SET status = 'canceled', cancel_requested_at = NOW(), completed_at = NOW()
 				WHERE organization_id = $1 AND id = $2
-				RETURNING id, organization_id, project_id, trigger_type, status, branch, commit_sha, advisory_dataset_version,
+				RETURNING id, organization_id, project_id, trigger_type, scan_mode, dast_target_id, status, branch, commit_sha, advisory_dataset_version,
 				          findings_total_count, findings_new_count, findings_resolved_count, created_at, started_at, completed_at
-			`, orgID, scanID).Scan(&sc.ID, &sc.OrganizationID, &sc.ProjectID, &sc.TriggerType, &sc.Status, &sc.Branch, &sc.CommitSHA,
+			`, orgID, scanID).Scan(&sc.ID, &sc.OrganizationID, &sc.ProjectID, &sc.TriggerType, &sc.ScanMode, &sc.DASTTargetID, &sc.Status, &sc.Branch, &sc.CommitSHA,
 				&sc.AdvisoryDatasetVersion, &sc.FindingsTotalCount, &sc.FindingsNewCount, &sc.FindingsResolvedCount,
 				&sc.CreatedAt, &sc.StartedAt, &sc.CompletedAt)
 		}
@@ -1082,9 +1086,9 @@ func (s *PGStore) CancelScan(ctx context.Context, orgID, scanID uuid.UUID) (Scan
 			return tx.QueryRow(ctx, `
 				UPDATE scans SET cancel_requested_at = COALESCE(cancel_requested_at, NOW())
 				WHERE organization_id = $1 AND id = $2
-				RETURNING id, organization_id, project_id, trigger_type, status, branch, commit_sha, advisory_dataset_version,
+				RETURNING id, organization_id, project_id, trigger_type, scan_mode, dast_target_id, status, branch, commit_sha, advisory_dataset_version,
 				          findings_total_count, findings_new_count, findings_resolved_count, created_at, started_at, completed_at
-			`, orgID, scanID).Scan(&sc.ID, &sc.OrganizationID, &sc.ProjectID, &sc.TriggerType, &sc.Status, &sc.Branch, &sc.CommitSHA,
+			`, orgID, scanID).Scan(&sc.ID, &sc.OrganizationID, &sc.ProjectID, &sc.TriggerType, &sc.ScanMode, &sc.DASTTargetID, &sc.Status, &sc.Branch, &sc.CommitSHA,
 				&sc.AdvisoryDatasetVersion, &sc.FindingsTotalCount, &sc.FindingsNewCount, &sc.FindingsResolvedCount,
 				&sc.CreatedAt, &sc.StartedAt, &sc.CompletedAt)
 		}
@@ -1240,7 +1244,7 @@ func (s *PGStore) ClearScanArchiveKey(ctx context.Context, orgID, scanID uuid.UU
 	})
 }
 
-func (s *PGStore) ReconcileScanResults(ctx context.Context, orgID, projectID, scanID uuid.UUID, commitSHA string, datasetVer int64, emitted []scanner.RawFinding) (int, int, int, error) {
+func (s *PGStore) ReconcileScanResults(ctx context.Context, orgID, projectID, scanID uuid.UUID, commitSHA string, datasetVer int64, emitted []scanner.RawFinding, executedTypes []scanner.FindingType) (int, int, int, error) {
 	var newCnt, resolvedCnt int
 	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
 		seenIDs := make([]uuid.UUID, 0, len(emitted))
@@ -1314,39 +1318,46 @@ func (s *PGStore) ReconcileScanResults(ctx context.Context, orgID, projectID, sc
 			seenIDs = append(seenIDs, findingID)
 		}
 
-		// Auto-resolve previously active findings missing from this full scan
-		rows, err := tx.Query(ctx, `
-			UPDATE findings
-			SET status = 'resolved', resolved_at = NOW(), updated_at = NOW()
-			WHERE organization_id = $1 AND project_id = $2
-			  AND status IN ('open', 'in_progress')
-			  AND NOT (id = ANY($3))
-			RETURNING id
-		`, orgID, projectID, seenIDs)
-		if err != nil {
-			return err
-		}
-		var resolvedIDs []uuid.UUID
-		for rows.Next() {
-			var id uuid.UUID
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
+		// Auto-resolve previously active findings strictly within executed finding types
+		if len(executedTypes) > 0 {
+			typeStrs := make([]string, len(executedTypes))
+			for i, ft := range executedTypes {
+				typeStrs[i] = string(ft)
+			}
+			rows, err := tx.Query(ctx, `
+				UPDATE findings
+				SET status = 'resolved', resolved_at = NOW(), updated_at = NOW()
+				WHERE organization_id = $1 AND project_id = $2
+				  AND finding_type = ANY($4)
+				  AND status IN ('open', 'in_progress')
+				  AND NOT (id = ANY($3))
+				RETURNING id
+			`, orgID, projectID, seenIDs, typeStrs)
+			if err != nil {
 				return err
 			}
-			resolvedIDs = append(resolvedIDs, id)
-		}
-		rows.Close()
-		resolvedCnt = len(resolvedIDs)
-		for _, rid := range resolvedIDs {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO finding_events (organization_id, finding_id, scan_id, event_type, payload)
-				VALUES ($1, $2, $3, 'auto_resolved', '{}'::jsonb)
-			`, orgID, rid, scanID); err != nil {
-				return err
+			var resolvedIDs []uuid.UUID
+			for rows.Next() {
+				var id uuid.UUID
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					return err
+				}
+				resolvedIDs = append(resolvedIDs, id)
+			}
+			rows.Close()
+			resolvedCnt = len(resolvedIDs)
+			for _, rid := range resolvedIDs {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO finding_events (organization_id, finding_id, scan_id, event_type, payload)
+					VALUES ($1, $2, $3, 'auto_resolved', '{}'::jsonb)
+				`, orgID, rid, scanID); err != nil {
+					return err
+				}
 			}
 		}
 
-		_, err = tx.Exec(ctx, `
+		_, err := tx.Exec(ctx, `
 			UPDATE scans
 			SET status = 'completed',
 			    commit_sha = NULLIF($3, ''),
@@ -1569,7 +1580,8 @@ func (s *PGStore) GetDashboardSummary(ctx context.Context, orgID uuid.UUID, proj
 				COUNT(*) FILTER (WHERE severity = 'low'),
 				COUNT(*) FILTER (WHERE severity = 'info'),
 				COUNT(*) FILTER (WHERE finding_type = 'dependency'),
-				COUNT(*) FILTER (WHERE finding_type = 'secret')
+				COUNT(*) FILTER (WHERE finding_type = 'secret'),
+				COUNT(*) FILTER (WHERE finding_type = 'dast')
 			FROM findings f
 			JOIN projects p ON p.organization_id = f.organization_id AND p.id = f.project_id AND p.deleted_at IS NULL
 			WHERE f.organization_id = $1
@@ -1578,7 +1590,7 @@ func (s *PGStore) GetDashboardSummary(ctx context.Context, orgID uuid.UUID, proj
 		`, orgID, projectID).Scan(
 			&sum.OpenFindingsTotal,
 			&sum.OpenBySeverity.Critical, &sum.OpenBySeverity.High, &sum.OpenBySeverity.Medium, &sum.OpenBySeverity.Low, &sum.OpenBySeverity.Info,
-			&sum.OpenByType.Dependency, &sum.OpenByType.Secret,
+			&sum.OpenByType.Dependency, &sum.OpenByType.Secret, &sum.OpenByType.DAST,
 		); err != nil {
 			return err
 		}
@@ -1889,4 +1901,122 @@ func (s *PGStore) PurgeRetention(ctx context.Context, softDeleteGrace, tokenRete
 		now.Add(-auditRetention),
 	)
 	return err
+}
+
+func (s *PGStore) CreateDASTTarget(ctx context.Context, t DASTTarget) (DASTTarget, error) {
+	var out DASTTarget
+	id := t.ID
+	if id == uuid.Nil {
+		id = uuid.New()
+	}
+	status := t.Status
+	if status == "" {
+		status = "pending"
+	}
+	err := db.WithTenantTx(ctx, s.pool, t.OrganizationID, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM projects WHERE organization_id = $1 AND id = $2 AND deleted_at IS NULL)`, t.OrganizationID, t.ProjectID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
+		}
+		return tx.QueryRow(ctx, `
+			INSERT INTO dast_targets (id, organization_id, project_id, origin, hostname, verification_method, verification_token, status, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			RETURNING id, organization_id, project_id, origin, hostname, verification_method, verification_token, status,
+			          verified_at, expires_at, last_verified_at, created_by, created_at, updated_at
+		`, id, t.OrganizationID, t.ProjectID, t.Origin, t.Hostname, t.VerificationMethod, t.VerificationToken, status, t.CreatedBy).
+			Scan(&out.ID, &out.OrganizationID, &out.ProjectID, &out.Origin, &out.Hostname, &out.VerificationMethod,
+				&out.VerificationToken, &out.Status, &out.VerifiedAt, &out.ExpiresAt, &out.LastVerifiedAt,
+				&out.CreatedBy, &out.CreatedAt, &out.UpdatedAt)
+	})
+	if isUniqueViolation(err) {
+		return out, ErrConflict
+	}
+	return out, err
+}
+
+func (s *PGStore) ListDASTTargets(ctx context.Context, orgID, projectID uuid.UUID) ([]DASTTarget, error) {
+	var out []DASTTarget
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT t.id, t.organization_id, t.project_id, t.origin, t.hostname, t.verification_method, t.verification_token,
+			       t.status, t.verified_at, t.expires_at, t.last_verified_at, t.created_by, t.created_at, t.updated_at
+			FROM dast_targets t
+			JOIN projects p ON p.organization_id = t.organization_id AND p.id = t.project_id AND p.deleted_at IS NULL
+			WHERE t.organization_id = $1 AND t.project_id = $2
+			ORDER BY t.created_at DESC
+		`, orgID, projectID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var dt DASTTarget
+			if err := rows.Scan(&dt.ID, &dt.OrganizationID, &dt.ProjectID, &dt.Origin, &dt.Hostname, &dt.VerificationMethod,
+				&dt.VerificationToken, &dt.Status, &dt.VerifiedAt, &dt.ExpiresAt, &dt.LastVerifiedAt,
+				&dt.CreatedBy, &dt.CreatedAt, &dt.UpdatedAt); err != nil {
+				return err
+			}
+			out = append(out, dt)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *PGStore) GetDASTTarget(ctx context.Context, orgID, targetID uuid.UUID) (DASTTarget, error) {
+	var dt DASTTarget
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT t.id, t.organization_id, t.project_id, t.origin, t.hostname, t.verification_method, t.verification_token,
+			       t.status, t.verified_at, t.expires_at, t.last_verified_at, t.created_by, t.created_at, t.updated_at
+			FROM dast_targets t
+			JOIN projects p ON p.organization_id = t.organization_id AND p.id = t.project_id AND p.deleted_at IS NULL
+			WHERE t.organization_id = $1 AND t.id = $2
+		`, orgID, targetID).Scan(&dt.ID, &dt.OrganizationID, &dt.ProjectID, &dt.Origin, &dt.Hostname, &dt.VerificationMethod,
+			&dt.VerificationToken, &dt.Status, &dt.VerifiedAt, &dt.ExpiresAt, &dt.LastVerifiedAt,
+			&dt.CreatedBy, &dt.CreatedAt, &dt.UpdatedAt)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dt, ErrNotFound
+	}
+	return dt, err
+}
+
+func (s *PGStore) MarkDASTTargetVerified(ctx context.Context, orgID, targetID uuid.UUID, verifiedAt, expiresAt time.Time) (DASTTarget, error) {
+	var dt DASTTarget
+	err := db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			UPDATE dast_targets
+			SET status = 'verified',
+			    verified_at = COALESCE(verified_at, $3),
+			    last_verified_at = $3,
+			    expires_at = $4,
+			    updated_at = NOW()
+			WHERE organization_id = $1 AND id = $2
+			RETURNING id, organization_id, project_id, origin, hostname, verification_method, verification_token,
+			          status, verified_at, expires_at, last_verified_at, created_by, created_at, updated_at
+		`, orgID, targetID, verifiedAt, expiresAt).Scan(&dt.ID, &dt.OrganizationID, &dt.ProjectID, &dt.Origin, &dt.Hostname, &dt.VerificationMethod,
+			&dt.VerificationToken, &dt.Status, &dt.VerifiedAt, &dt.ExpiresAt, &dt.LastVerifiedAt,
+			&dt.CreatedBy, &dt.CreatedAt, &dt.UpdatedAt)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dt, ErrNotFound
+	}
+	return dt, err
+}
+
+func (s *PGStore) DeleteDASTTarget(ctx context.Context, orgID, targetID uuid.UUID) error {
+	return db.WithTenantTx(ctx, s.pool, orgID, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM dast_targets WHERE organization_id = $1 AND id = $2`, orgID, targetID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
