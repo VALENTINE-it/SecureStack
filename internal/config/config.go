@@ -80,6 +80,7 @@ type Config struct {
 	AuditRetentionDays int
 	WorkerID           string
 	MaxOrgRunningScans int
+	DASTEnabled        bool
 	GitHubApp          GitHubAppConfig
 }
 
@@ -112,6 +113,7 @@ func Load(allowDevDefaults bool) (Config, error) {
 		AuditRetentionDays: envIntOr("SECURESTACK_AUDIT_RETENTION_DAYS", 365),
 		WorkerID:           envOr("SECURESTACK_WORKER_ID", "worker-1"),
 		MaxOrgRunningScans: envIntOr("SECURESTACK_MAX_ORG_RUNNING", 3),
+		DASTEnabled:        envBoolOr("SECURESTACK_DAST_ENABLED", allowDevDefaults),
 	}
 
 	if !allowDevDefaults {
@@ -430,4 +432,19 @@ func envDurationOr(key string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return d
+}
+
+func envBoolOr(key string, fallback bool) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	switch strings.ToLower(v) {
+	case "true", "1", "yes":
+		return true
+	case "false", "0", "no":
+		return false
+	default:
+		return fallback
+	}
 }
