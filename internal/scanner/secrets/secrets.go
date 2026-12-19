@@ -128,7 +128,8 @@ var builtInRules = []ruleDef{
 var (
 	uuidPattern      = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	hexHashPattern   = regexp.MustCompile(`(?i)^[0-9a-f]{32,}$`)
-	placeholderWords = []string{"example", "changeme", "dummy", "placeholder", "your_key", "your-api-key", "test_key", "xxxx", "000000", "111111"}
+	envVarRefPattern = regexp.MustCompile(`^\$[A-Z_][A-Z0-9_]*$`)
+	placeholderWords = []string{"example", "changeme", "change_me", "dev_only", "dev-only", "dummy", "placeholder", "your_key", "your-api-key", "test_key", "xxxx", "000000", "111111"}
 )
 
 type span struct {
@@ -223,12 +224,22 @@ func (s *Scanner) scanBytes(orgID, projectID uuid.UUID, relPath string, content 
 	var pemSpans []span
 	if pemRule.FastHint == nil || pemRule.FastHint(content) {
 		for _, loc := range pemRule.Pattern.FindAllIndex(content, -1) {
-			pemSpans = append(pemSpans, span{start: loc[0], end: loc[1]})
 			matchBytes := content[loc[0]:loc[1]]
+			if !isPlausiblePEMBlock(matchBytes) {
+				continue
+			}
+			pemSpans = append(pemSpans, span{start: loc[0], end: loc[1]})
 			lineStart := 1 + bytes.Count(content[:loc[0]], []byte{'\n'})
 			lineEnd := 1 + bytes.Count(content[:loc[1]], []byte{'\n'})
 			fp := s.fingerprint(orgID, projectID, pemRule.ID, relPath, matchBytes)
-			sev := adjustPathSeverity(pemRule.Severity, relPath)
+			sev, isTestOrDoc := adjustPathSeverity(pemRule.Severity, relPath)
+			meta := map[string]any{
+				"redacted_preview": "[REDACTED]",
+				"redacted_snippet": "[REDACTED]",
+			}
+			if isTestOrDoc {
+				meta["path_context"] = "test_or_doc"
+			}
 			ls, le := lineStart, lineEnd
 			out = append(out, scanner.RawFinding{
 				Fingerprint: fp,
@@ -240,10 +251,7 @@ func (s *Scanner) scanBytes(orgID, projectID uuid.UUID, relPath string, content 
 				FilePath:    relPath,
 				LineStart:   &ls,
 				LineEnd:     &le,
-				Metadata: map[string]any{
-					"redacted_preview": "[REDACTED]",
-					"redacted_snippet": "[REDACTED]",
-				},
+				Metadata:    meta,
 			})
 		}
 	}
@@ -338,7 +346,14 @@ func (s *Scanner) scanBytes(orgID, projectID uuid.UUID, relPath string, content 
 		for _, m := range matches {
 			secretSlice := lineBytes[m.start:m.end]
 			fp := s.fingerprint(orgID, projectID, m.rule.ID, relPath, secretSlice)
-			sev := adjustPathSeverity(m.rule.Severity, relPath)
+			sev, isTestOrDoc := adjustPathSeverity(m.rule.Severity, relPath)
+			meta := map[string]any{
+				"redacted_preview": "[REDACTED]",
+				"redacted_snippet": redactedSnippet,
+			}
+			if isTestOrDoc {
+				meta["path_context"] = "test_or_doc"
+			}
 			ls, le := lineNum, lineNum
 			out = append(out, scanner.RawFinding{
 				Fingerprint: fp,
@@ -350,10 +365,7 @@ func (s *Scanner) scanBytes(orgID, projectID uuid.UUID, relPath string, content 
 				FilePath:    relPath,
 				LineStart:   &ls,
 				LineEnd:     &le,
-				Metadata: map[string]any{
-					"redacted_preview": "[REDACTED]",
-					"redacted_snippet": redactedSnippet,
-				},
+				Metadata:    meta,
 			})
 		}
 	}
@@ -486,6 +498,13 @@ func isBenignMatch(rule ruleDef, secret []byte) bool {
 			return true
 		}
 		pass := userinfo[colonIdx+1:]
+		rawPass := s[schemeSep+3+colonIdx+1 : atIdx]
+		if (strings.HasPrefix(pass, "<") && strings.HasSuffix(pass, ">")) ||
+			(strings.HasPrefix(pass, "${") && strings.HasSuffix(pass, "}")) ||
+			(strings.HasPrefix(pass, "{{") && strings.HasSuffix(pass, "}}")) ||
+			envVarRefPattern.MatchString(rawPass) {
+			return true
+		}
 		if pass == "password" || pass == "postgres" || pass == "secret" {
 			return true
 		}
@@ -536,12 +555,62 @@ func shannonEntropy(data []byte) float64 {
 	return ent
 }
 
-func adjustPathSeverity(base scanner.Severity, relPath string) scanner.Severity {
-	lower := strings.ToLower(relPath)
-	if strings.Contains(lower, "test/") || strings.Contains(lower, "tests/") || strings.Contains(lower, "fixtures/") || strings.Contains(lower, "examples/") {
-		if base == scanner.SeverityMedium {
-			return scanner.SeverityLow
+// isPlausiblePEMBlock rejects stub documentation PEM markers (e.g. "SECRET")
+// and source-code string-concatenated expressions (e.g. `" + pemBody + "`).
+func isPlausiblePEMBlock(match []byte) bool {
+	endIdx := bytes.Index(match, []byte("-----END"))
+	if endIdx <= 0 {
+		return false
+	}
+	beginPrefix := bytes.Index(match[:endIdx], []byte("-----BEGIN "))
+	if beginPrefix < 0 {
+		return false
+	}
+	afterBegin := beginPrefix + len("-----BEGIN ")
+	headerCloseRel := bytes.Index(match[afterBegin:endIdx], []byte("-----"))
+	if headerCloseRel < 0 {
+		return false
+	}
+	bodyStart := afterBegin + headerCloseRel + len("-----")
+	body := match[bodyStart:endIdx]
+	if bytes.ContainsAny(body, "\"'`") {
+		return false
+	}
+	var compact int
+	for _, b := range body {
+		if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+			compact++
 		}
 	}
-	return base
+	return compact >= 24
+}
+
+func adjustPathSeverity(base scanner.Severity, relPath string) (scanner.Severity, bool) {
+	lower := strings.ToLower(relPath)
+	baseName := lower
+	if slash := strings.LastIndex(lower, "/"); slash >= 0 {
+		baseName = lower[slash+1:]
+	}
+	isTestOrDoc := strings.Contains(lower, "test/") ||
+		strings.Contains(lower, "tests/") ||
+		strings.Contains(lower, "fixtures/") ||
+		strings.Contains(lower, "examples/") ||
+		strings.HasSuffix(baseName, "_test.go") ||
+		strings.Contains(baseName, ".test.") ||
+		strings.Contains(baseName, ".spec.") ||
+		strings.HasSuffix(baseName, ".md") ||
+		strings.HasSuffix(baseName, ".example")
+	if !isTestOrDoc {
+		return base, false
+	}
+	switch base {
+	case scanner.SeverityCritical:
+		return scanner.SeverityMedium, true
+	case scanner.SeverityHigh:
+		return scanner.SeverityLow, true
+	case scanner.SeverityMedium:
+		return scanner.SeverityLow, true
+	default:
+		return base, true
+	}
 }
