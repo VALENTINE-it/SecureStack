@@ -22,10 +22,11 @@ import (
 )
 
 var (
-	ErrInvalidRepoURL   = errors.New("repository_url must be https:// on port 443 with a non-IP hostname")
-	ErrInvalidBranchRef = errors.New("invalid git branch reference")
-	ErrSSRFBlocked      = errors.New("destination IP address blocked by SSRF policy")
-	ErrRedirectBlocked  = errors.New("HTTP redirect blocked by security policy")
+	ErrInvalidRepoURL       = errors.New("repository_url must be https:// on port 443 with a non-IP hostname")
+	ErrInvalidWebsiteOrigin = errors.New("website origin must be https:// on port 443 with a public non-IP hostname")
+	ErrInvalidBranchRef     = errors.New("invalid git branch reference")
+	ErrSSRFBlocked          = errors.New("destination IP address blocked by SSRF policy")
+	ErrRedirectBlocked      = errors.New("HTTP redirect blocked by security policy")
 )
 
 var branchRefRegex = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,255}$`)
@@ -120,6 +121,47 @@ func ValidateRepositoryURL(raw string) (*url.URL, error) {
 		return nil, ErrInvalidRepoURL
 	}
 	return u, nil
+}
+
+// ValidateWebsiteOrigin enforces an origin-only public HTTPS URL on port 443,
+// with no embedded userinfo, path, query, fragment, IP literal, or local/internal hostname.
+func ValidateWebsiteOrigin(raw string) (*url.URL, string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	if !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	if u.Path != "" && u.Path != "/" {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".local") {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	// Reject decimal/octal/hex single-label IPv4 representations (e.g. 2130706433 or 0x7f000001)
+	if _, err := strconv.ParseUint(host, 0, 64); err == nil {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	if strings.Contains(host, ":") || !strings.Contains(host, ".") {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	origin := "https://" + host
+	normalized, err := url.Parse(origin)
+	if err != nil {
+		return nil, "", ErrInvalidWebsiteOrigin
+	}
+	return normalized, origin, nil
 }
 
 // ValidateBranchRef validates branch refs and rejects Git option injection or traversal.
